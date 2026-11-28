@@ -1,0 +1,149 @@
+package com.example
+
+import com.lagradost.cloudstream3.*
+import com.lagradost.cloudstream3.utils.*
+import org.jsoup.nodes.Element
+
+class TokyvideoProvider : MainAPI() {
+    override var mainUrl = "https://tokyvideo.com"
+    override var name = "Tokyvideo"
+    override val hasMainPage = true
+    override var lang = "pt-br"
+    override val hasDownloadSupport = true
+    override val supportedTypes = setOf(TvType.TvSeries, TvType.Cartoon, TvType.Anime, TvType.Movie)
+
+    override val mainPage = mainPageOf(
+        "$mainUrl/br/desenhos?page=" to "Desenhos",
+        "$mainUrl/br/series?page=" to "Séries",
+        "$mainUrl/br/filmes-de-animacao?page=" to "Filmes de Animação",
+        "$mainUrl/br/filmes?page=" to "Filmes"
+    )
+
+    override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
+        val url = if (page <= 1) request.data.removeSuffix("?page=") else "${request.data}$page"
+        val document = app.get(url).document
+        val home = document.select("div.thumb-video").mapNotNull {
+            it.toSearchResult()
+        }
+        return newHomePageResponse(request.name, home)
+    }
+
+    private fun Element.toSearchResult(): SearchResponse? {
+        val seriesLink = this.selectFirst("a.info-uploader[href*=/séries/], a.info-uploader[href*=/series/]")
+        val videoLink = this.selectFirst("div.thumb-video__meta h3 a, a.thumb-duracion") ?: return null
+
+        val targetLink = seriesLink ?: videoLink
+        val title = targetLink.text().ifBlank { videoLink.attr("title") }.trim()
+        if (title.isBlank()) return null
+
+        val href = fixUrl(targetLink.attr("href"))
+        val img = this.selectFirst("img")
+        val rawPoster = img?.attr("data-src")?.ifBlank { img.attr("src") } ?: ""
+        val posterUrl = if (rawPoster.startsWith("data:")) null else fixUrlNull(rawPoster)
+
+        val type = if (href.contains("/séries/") || href.contains("/series/")) TvType.TvSeries else TvType.Movie
+        return newAnimeSearchResponse(title, href, type) {
+            this.posterUrl = posterUrl
+        }
+    }
+
+    override suspend fun search(query: String): List<SearchResponse> {
+        val url = "$mainUrl/br/procurar?q=${query.replace(" ", "+")}"
+        val document = app.get(url).document
+        return document.select("div.thumb-video").mapNotNull {
+            it.toSearchResult()
+        }.distinctBy { it.url }
+    }
+
+    override suspend fun load(url: String): LoadResponse {
+        val document = app.get(url).document
+
+        // Se o usuário abriu um vídeo avulso que pertence a uma série, puxa a série completa automaticamente
+        val parentSeriesHref = if (url.contains("/video/")) {
+            document.selectFirst("span.name-channel a[href*=/séries/], span.name-channel a[href*=/series/]")?.attr("href")
+        } else {
+            null
+        }
+
+        val targetUrl = if (!parentSeriesHref.isNullOrBlank()) fixUrl(parentSeriesHref) else url
+        val targetDoc = if (targetUrl != url) app.get(targetUrl).document else document
+
+        if (targetUrl.contains("/séries/") || targetUrl.contains("/series/")) {
+            val title = targetDoc.selectFirst("h2.series-detail--content--title")?.text()?.trim() ?: "Série"
+            val posterImg = targetDoc.selectFirst("div.series-detail--img img")
+            val rawPoster = posterImg?.attr("data-src")?.ifBlank { posterImg.attr("src") } ?: ""
+            val poster = if (rawPoster.startsWith("data:")) null else fixUrlNull(rawPoster)
+            val plot = targetDoc.selectFirst("p.series-detail--content--desc")?.text()?.trim()
+
+            val episodes = mutableListOf<Episode>()
+            var pageNum = 1
+            var currentDoc = targetDoc
+
+            while (pageNum <= 5) {
+                currentDoc.select("div#videos-container div.thumb-video").forEach { item ->
+                    val a = item.selectFirst("div.thumb-video__meta h3 a, a.thumb-duracion") ?: return@forEach
+                    val epUrl = fixUrl(a.attr("href"))
+                    val epName = a.text().trim()
+                    val thumbImg = item.selectFirst("a.thumb-duracion img")
+                    val rawThumb = thumbImg?.attr("data-src")?.ifBlank { thumbImg.attr("src") } ?: ""
+                    val thumb = if (rawThumb.startsWith("data:")) null else fixUrlNull(rawThumb)
+
+                    if (epName.isNotBlank()) {
+                        episodes.add(
+                            newEpisode(epUrl) {
+                                this.name = epName
+                                this.posterUrl = thumb
+                            }
+                        )
+                    }
+                }
+
+                val nextHref = currentDoc.selectFirst("li.pagination_item--next a")?.attr("href")
+                if (!nextHref.isNullOrBlank()) {
+                    pageNum++
+                    currentDoc = app.get(fixUrl(nextHref)).document
+                } else {
+                    break
+                }
+            }
+
+            val sortedEpisodes = episodes.distinctBy { it.data }.reversed()
+            return newTvSeriesLoadResponse(title, targetUrl, TvType.TvSeries, sortedEpisodes) {
+                this.posterUrl = poster
+                this.plot = plot
+            }
+        } else {
+            val title = document.selectFirst("div.data-video__title h1")?.text()?.trim() ?: "Vídeo"
+            val poster = fixUrlNull(document.selectFirst("meta[property=og:image]")?.attr("content"))
+            val plot = document.selectFirst("p#resume")?.text()?.trim()
+            return newMovieLoadResponse(title, url, TvType.Movie, url) {
+                this.posterUrl = poster
+                this.plot = plot
+            }
+        }
+    }
+
+    override suspend fun loadLinks(
+        data: String,
+        isCasting: Boolean,
+        subtitleCallback: (SubtitleFile) -> Unit,
+        callback: (ExtractorLink) -> Unit
+    ): Boolean {
+        val document = app.get(data).document
+        val videoSrc = document.selectFirst("video#tokyvideo_player source, video source")?.attr("src")
+        if (!videoSrc.isNullOrBlank()) {
+            callback.invoke(
+                newExtractorLink(
+                    source = this.name,
+                    name = "${this.name} HD",
+                    url = videoSrc,
+                    type = ExtractorLinkType.VIDEO
+                ) {
+                    this.referer = data
+                }
+            )
+            return true
+        }
+        return false
+    }
+}
