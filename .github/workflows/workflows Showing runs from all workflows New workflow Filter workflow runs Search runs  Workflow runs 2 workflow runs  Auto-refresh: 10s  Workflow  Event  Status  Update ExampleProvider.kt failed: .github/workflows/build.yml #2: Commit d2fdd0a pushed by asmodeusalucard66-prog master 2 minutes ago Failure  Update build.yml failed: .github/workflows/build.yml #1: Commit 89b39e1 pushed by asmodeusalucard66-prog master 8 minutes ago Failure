@@ -1,8 +1,4 @@
-namename: Build
-
-concurrency:
-  group: "build"
-  cancel-in-progress: true
+name: Build
 
 on:
   push:
