@@ -50,12 +50,13 @@ class SuperAnimesProvider : MainAPI() {
     override suspend fun load(url: String): LoadResponse {
         val document = app.get(url).document
         val title = document.selectFirst("h1, h2.tt-padrao")?.text()?.replace("//", "")?.trim() ?: "Anime"
-        val poster = fixUrlNull(document.selectFirst("div.img-anime img, meta[property=og:image]")?.let {
-            it.attr("src").ifBlank { it.attr("content") }
-        })
-        val plot = document.selectFirst("div.sinopse, meta[name=description]")?.let {
-            it.text().ifBlank { it.attr("content") }
-        }
+        val imgSrc = document.selectFirst("div.img-anime img")?.attr("src") ?: ""
+        val ogImg = document.selectFirst("meta[property=og:image]")?.attr("content") ?: ""
+        val poster = fixUrlNull(imgSrc.ifBlank { ogImg })
+
+        val sinopseTxt = document.selectFirst("div.sinopse")?.text() ?: ""
+        val metaDesc = document.selectFirst("meta[name=description]")?.attr("content") ?: ""
+        val plot = sinopseTxt.ifBlank { metaDesc }
 
         val seasonLink = document.selectFirst("a:contains(Ver todos Epis)")?.attr("href")
         val epDoc = if (!seasonLink.isNullOrBlank() && url.contains("/videos/")) {
