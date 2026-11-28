@@ -117,6 +117,7 @@ class ExampleProvider : MainAPI() {
                 ) {
                     this.referer = playerUrl
                 }
+            
             )
             return true
         }
