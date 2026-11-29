@@ -20,10 +20,10 @@
         "name": "AnimeQ"
     },
     {
-        "fileHash": "sha256-c97ef4a5fb6b3832752ae0b658224310a2f85c629f49183531aef63502dad818",
+        "fileHash": "sha256-b5fde9244c2c0a2d9abcbaa248ce6ce0a2ee02d61130028ab8c3c0bc5825d692",
         "apiVersion": 1,
         "repositoryUrl": "https://github.com/asmodeusalucard66-prog/TestPlugins",
-        "fileSize": 12966,
+        "fileSize": 13140,
         "status": 1,
         "language": "pt-br",
         "authors": [
