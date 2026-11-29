@@ -1,8 +1,28 @@
-{
-  "name": "Meus Animes e Desenhos PT-BR",
-  "description": "Repositório pessoal com RedeCanais, Super Animes, Tokyvideo, AnimesOnlineCC, MeusAnimes e AnimeQ",
-  "manifestVersion": 1,
-  "pluginLists": [
-    "https://github.io"
-  ]
-}
+name: Build
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - run: chmod +x gradlew && ./gradlew make makePluginsJson
+      - name: Prepare Pages
+        run: |
+          mkdir -p pages_out
+          find . -name "*.cs3" -exec cp {} pages_out/ \;
+          cp build/plugins.json pages_out/ 2>/dev/null || find . -name "plugins.json" -exec cp {} pages_out/ \;
+      - uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./pages_out
