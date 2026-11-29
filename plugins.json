@@ -1,0 +1,125 @@
+[
+    {
+        "fileHash": "sha256-334be19ed9ee1edf610e321ce0a2b93211015056ef7987581205ca224810f553",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/asmodeusalucard66-prog/TestPlugins",
+        "fileSize": 13594,
+        "status": 1,
+        "language": "pt-br",
+        "authors": [
+            "User"
+        ],
+        "tvTypes": [
+            "Anime",
+            "AnimeMovie"
+        ],
+        "version": 1,
+        "internalName": "AnimeQ",
+        "description": "AnimeQ (Dublado e Legendado em FullHD)",
+        "url": "https://raw.githubusercontent.com/asmodeusalucard66-prog/TestPlugins/builds/AnimeQ.cs3",
+        "name": "AnimeQ"
+    },
+    {
+        "fileHash": "sha256-f30427d1169c9067b8c2559e92c2e34052d7e61ff7065b8a8c84a48d03196e60",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/asmodeusalucard66-prog/TestPlugins",
+        "fileSize": 12390,
+        "status": 1,
+        "language": "pt-br",
+        "authors": [
+            "User"
+        ],
+        "tvTypes": [
+            "Anime",
+            "AnimeMovie"
+        ],
+        "version": 1,
+        "internalName": "AnimesOnlineCC",
+        "description": "Animes Online CC (Dublado e Legendado)",
+        "url": "https://raw.githubusercontent.com/asmodeusalucard66-prog/TestPlugins/builds/AnimesOnlineCC.cs3",
+        "name": "AnimesOnlineCC"
+    },
+    {
+        "iconUrl": "https://upload.wikimedia.org/wikipedia/commons/2/2f/Korduene_Logo.png",
+        "fileHash": "sha256-e3c52511d117dc0888049ea57e9bfc9cfe1b9d58c4e41aee38f059524b303ce7",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/asmodeusalucard66-prog/TestPlugins",
+        "fileSize": 17325,
+        "status": 1,
+        "language": "en",
+        "authors": [
+            "Cloudburst",
+            "Luna712"
+        ],
+        "tvTypes": [
+            "Movie"
+        ],
+        "version": 1,
+        "internalName": "ExampleProvider",
+        "description": "Lorem ipsum",
+        "url": "https://raw.githubusercontent.com/asmodeusalucard66-prog/TestPlugins/builds/ExampleProvider.cs3",
+        "name": "ExampleProvider"
+    },
+    {
+        "fileHash": "sha256-a13b9b7f92dbbc11d87f737d07cbf181ef49c52539734dc79f9b8d80dd97c84a",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/asmodeusalucard66-prog/TestPlugins",
+        "fileSize": 14182,
+        "status": 1,
+        "language": "pt-br",
+        "authors": [
+            "User"
+        ],
+        "tvTypes": [
+            "Anime",
+            "AnimeMovie"
+        ],
+        "version": 1,
+        "internalName": "MeusAnimes",
+        "description": "Meus Animes (Dublado e Legendado)",
+        "url": "https://raw.githubusercontent.com/asmodeusalucard66-prog/TestPlugins/builds/MeusAnimes.cs3",
+        "name": "MeusAnimes"
+    },
+    {
+        "fileHash": "sha256-960ac9f763d81dda82d2d74308aafe0d53932a808f210b4e4ce076ddab4a584e",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/asmodeusalucard66-prog/TestPlugins",
+        "fileSize": 12476,
+        "status": 1,
+        "language": "pt-br",
+        "authors": [
+            "User"
+        ],
+        "tvTypes": [
+            "Anime",
+            "AnimeMovie"
+        ],
+        "version": 1,
+        "internalName": "SuperAnimes",
+        "description": "Super Animes",
+        "url": "https://raw.githubusercontent.com/asmodeusalucard66-prog/TestPlugins/builds/SuperAnimes.cs3",
+        "name": "SuperAnimes"
+    },
+    {
+        "fileHash": "sha256-51417b9d6276b8c73248add300d58b541f583ee6c4fcda0579133bffb0c8a87a",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/asmodeusalucard66-prog/TestPlugins",
+        "fileSize": 13554,
+        "status": 1,
+        "language": "pt-br",
+        "authors": [
+            "User"
+        ],
+        "tvTypes": [
+            "TvSeries",
+            "Cartoon",
+            "Anime",
+            "Movie"
+        ],
+        "version": 1,
+        "internalName": "Tokyvideo",
+        "description": "Tokyvideo Brasil (S\u00e9ries e Desenhos)",
+        "url": "https://raw.githubusercontent.com/asmodeusalucard66-prog/TestPlugins/builds/Tokyvideo.cs3",
+        "name": "Tokyvideo"
+    }
+]
