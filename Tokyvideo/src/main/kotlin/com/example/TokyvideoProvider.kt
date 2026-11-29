@@ -13,12 +13,14 @@ class TokyvideoProvider : MainAPI() {
     override val supportedTypes = setOf(TvType.TvSeries, TvType.Cartoon, TvType.Anime, TvType.Movie)
 
     private val defaultHeaders = mapOf(
-        "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        "X-Requested-With" to "XMLHttpRequest",
+        "Referer" to "$mainUrl/br/procurar"
     )
 
     override val mainPage = mainPageOf(
         "$mainUrl/br/desenhos?page=" to "Desenhos",
-        "$mainUrl/br/series?page=" to "Séries",
+        "$mainUrl/br/séries?page=" to "Séries",
         "$mainUrl/br/filmes-de-animacao?page=" to "Filmes de Animação",
         "$mainUrl/br/filmes?page=" to "Filmes"
     )
@@ -38,7 +40,7 @@ class TokyvideoProvider : MainAPI() {
 
         val targetLink = seriesLink ?: videoLink
         val title = targetLink.text().ifBlank { videoLink.attr("title") }.trim()
-        if (title.isBlank()) return null
+        if (title.isBlank() || title.contains("Vídeos em tendência", ignoreCase = true)) return null
 
         val href = fixUrl(targetLink.attr("href"))
         val img = this.selectFirst("img")
@@ -52,11 +54,41 @@ class TokyvideoProvider : MainAPI() {
     }
 
     override suspend fun search(query: String): List<SearchResponse> {
-        val url = "$mainUrl/br/procurar?q=${query.trim().replace(" ", "+")}"
-        val document = app.get(url, headers = defaultHeaders).document
-        return document.select("div.thumb-video").mapNotNull {
-            it.toSearchResult()
-        }.distinctBy { it.url }
+        val cleanQuery = query.trim()
+        val keywords = cleanQuery.split(Regex("\\s+")).filter { it.length >= 2 }
+        val results = mutableListOf<SearchResponse>()
+
+        try {
+            val postDoc = app.post(
+                "$mainUrl/br/procurar",
+                data = mapOf("q" to cleanQuery, "search" to cleanQuery),
+                headers = defaultHeaders
+            ).document
+
+            postDoc.select("div.thumb-video").mapNotNull { it.toSearchResult() }
+                .filter { res -> keywords.all { kw -> res.name.contains(kw, ignoreCase = true) } }
+                .forEach { results.add(it) }
+        } catch (_: Exception) {
+        }
+
+        if (results.isEmpty()) {
+            val catalogUrls = listOf(
+                "$mainUrl/br/séries",
+                "$mainUrl/br/desenhos",
+                "$mainUrl/br/filmes-de-animacao"
+            )
+            for (catUrl in catalogUrls) {
+                try {
+                    val doc = app.get(catUrl, headers = defaultHeaders).document
+                    doc.select("div.thumb-video").mapNotNull { it.toSearchResult() }
+                        .filter { res -> keywords.all { kw -> res.name.contains(kw, ignoreCase = true) } }
+                        .forEach { results.add(it) }
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        return results.distinctBy { it.url }
     }
 
     override suspend fun load(url: String): LoadResponse {
