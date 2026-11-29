@@ -12,7 +12,9 @@ class SuperAnimesProvider : MainAPI() {
     override val hasDownloadSupport = true
     override val supportedTypes = setOf(TvType.Anime, TvType.AnimeMovie)
 
-    private val defaultHeaders = mapOf("User-Agent" to "Mozilla/5.0")
+    private val defaultHeaders = mapOf(
+        "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    )
 
     override val mainPage = mainPageOf(
         "$mainUrl/" to "Últimos Lançamentos",
@@ -31,10 +33,14 @@ class SuperAnimesProvider : MainAPI() {
     }
 
     private fun Element.toSearchResult(): SearchResponse? {
-        val link = this.selectFirst("a.tt, a.thumb, a") ?: return null
+        val link = this.selectFirst("a.tt, a.thumb, a[href*=/anime/], a[href*=/videos/]") ?: return null
+        val href = fixUrl(link.attr("href"))
+        if (!href.contains("/anime/") && !href.contains("/videos/")) return null
+        if (href.contains("/letra-")) return null
+
         val title = link.attr("title").ifBlank { this.selectFirst("a.tt, h2, h3, span")?.text() ?: link.text() }.trim()
         if (title.isBlank()) return null
-        val href = fixUrl(link.attr("href"))
+
         val posterUrl = fixUrlNull(this.selectFirst("img")?.attr("src"))
         return newAnimeSearchResponse(title, href, TvType.Anime) {
             this.posterUrl = posterUrl
@@ -42,11 +48,23 @@ class SuperAnimesProvider : MainAPI() {
     }
 
     override suspend fun search(query: String): List<SearchResponse> {
-        val url = "$mainUrl/busca/?search_query=${query.trim().replace(" ", "+")}"
-        val document = app.get(url, headers = defaultHeaders).document
-        return document.select("div.box-anime, ul.lista-animes li, div.item-anime, article").mapNotNull {
-            it.toSearchResult()
-        }.distinctBy { it.url }
+        val cleanQuery = query.trim()
+        val firstChar = cleanQuery.firstOrNull()?.lowercaseChar() ?: 'a'
+        val letter = if (firstChar in 'a'..'z') firstChar.toString() else "todos"
+
+        val urls = listOf(
+            "$mainUrl/animes-dublado/letra-$letter",
+            "$mainUrl/anime/letra-$letter"
+        )
+
+        val results = mutableListOf<SearchResponse>()
+        for (url in urls) {
+            val doc = app.get(url, headers = defaultHeaders).document
+            doc.select("div.box-anime, ul.lista-animes li").mapNotNull { it.toSearchResult() }
+                .filter { it.name.contains(cleanQuery, ignoreCase = true) }
+                .forEach { results.add(it) }
+        }
+        return results.distinctBy { it.url }
     }
 
     override suspend fun load(url: String): LoadResponse {
