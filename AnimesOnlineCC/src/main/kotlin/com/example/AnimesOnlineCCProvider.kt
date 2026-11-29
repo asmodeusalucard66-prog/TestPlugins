@@ -12,6 +12,8 @@ class AnimesOnlineCCProvider : MainAPI() {
     override val hasDownloadSupport = true
     override val supportedTypes = setOf(TvType.Anime, TvType.AnimeMovie)
 
+    private val defaultHeaders = mapOf("User-Agent" to "Mozilla/5.0")
+
     override val mainPage = mainPageOf(
         "$mainUrl/genero/dublado/page/" to "Animes Dublados",
         "$mainUrl/genero/legendado/page/" to "Animes Legendados",
@@ -20,7 +22,7 @@ class AnimesOnlineCCProvider : MainAPI() {
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         val url = if (page <= 1) request.data.removeSuffix("page/") else "${request.data}$page/"
-        val document = app.get(url).document
+        val document = app.get(url, headers = defaultHeaders).document
         val home = document.select("div.items article.item").mapNotNull {
             it.toSearchResult()
         }
@@ -38,21 +40,22 @@ class AnimesOnlineCCProvider : MainAPI() {
     }
 
     override suspend fun search(query: String): List<SearchResponse> {
-        val url = "$mainUrl/?s=${query.replace(" ", "+")}"
-        val document = app.get(url).document
-        return document.select("div.result-item article, div.items article.item").mapNotNull {
-            val link = it.selectFirst("div.details div.title a, div.data h3 a, h3 a") ?: return@mapNotNull null
-            val title = link.text().trim()
+        val url = "$mainUrl/?s=${query.trim().replace(" ", "+")}"
+        val document = app.get(url, headers = defaultHeaders).document
+        return document.select("div.search-page div.result-item article, div.result-item article, div.items article.item").mapNotNull {
+            val link = it.selectFirst("div.details div.title a, div.data h3 a, h3 a, a") ?: return@mapNotNull null
+            val title = link.text().ifBlank { it.selectFirst("img")?.attr("alt") ?: "" }.trim()
+            if (title.isBlank()) return@mapNotNull null
             val href = fixUrl(link.attr("href"))
             val posterUrl = fixUrlNull(it.selectFirst("img")?.attr("src"))
             newAnimeSearchResponse(title, href, TvType.Anime) {
                 this.posterUrl = posterUrl
             }
-        }
+        }.distinctBy { it.url }
     }
 
     override suspend fun load(url: String): LoadResponse {
-        val document = app.get(url).document
+        val document = app.get(url, headers = defaultHeaders).document
         val title = document.selectFirst("div.sheader div.data h1")?.text()
             ?.replace("Todos os Episodios Online", "", ignoreCase = true)
             ?.trim() ?: "Anime"
@@ -101,7 +104,7 @@ class AnimesOnlineCCProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val document = app.get(data).document
+        val document = app.get(data, headers = defaultHeaders).document
         var found = false
 
         document.select("div.playex div.play-box-iframe iframe").forEach { iframe ->
