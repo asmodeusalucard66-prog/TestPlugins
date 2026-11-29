@@ -5,7 +5,7 @@ import com.lagradost.cloudstream3.utils.*
 import org.jsoup.nodes.Element
 
 class ExampleProvider : MainAPI() {
-    override var mainUrl = "https://redecanais.ps"
+    override var mainUrl = "https://redecanais.ga"
     override var name = "RedeCanais"
     override val hasMainPage = true
     override var lang = "pt-br"
