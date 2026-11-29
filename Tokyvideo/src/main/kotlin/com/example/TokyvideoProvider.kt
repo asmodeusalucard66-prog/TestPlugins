@@ -5,14 +5,16 @@ import com.lagradost.cloudstream3.utils.*
 import org.jsoup.nodes.Element
 
 class TokyvideoProvider : MainAPI() {
-    override var mainUrl = "https://tokyvideo.com"
+    override var mainUrl = "https://www.tokyvideo.com"
     override var name = "Tokyvideo"
     override val hasMainPage = true
     override var lang = "pt-br"
     override val hasDownloadSupport = true
     override val supportedTypes = setOf(TvType.TvSeries, TvType.Cartoon, TvType.Anime, TvType.Movie)
 
-    private val defaultHeaders = mapOf("User-Agent" to "Mozilla/5.0")
+    private val defaultHeaders = mapOf(
+        "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    )
 
     override val mainPage = mainPageOf(
         "$mainUrl/br/desenhos?page=" to "Desenhos",
@@ -50,7 +52,7 @@ class TokyvideoProvider : MainAPI() {
     }
 
     override suspend fun search(query: String): List<SearchResponse> {
-        val url = "$mainUrl/br/buscar?q=${query.trim().replace(" ", "+")}"
+        val url = "$mainUrl/br/procurar?q=${query.trim().replace(" ", "+")}"
         val document = app.get(url, headers = defaultHeaders).document
         return document.select("div.thumb-video").mapNotNull {
             it.toSearchResult()
