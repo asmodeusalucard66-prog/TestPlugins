@@ -2,6 +2,7 @@ package com.example
 
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
+import org.json.JSONArray
 import org.jsoup.nodes.Element
 
 class AnimesOnlineCCProvider : MainAPI() {
@@ -44,8 +45,31 @@ class AnimesOnlineCCProvider : MainAPI() {
     }
 
     override suspend fun search(query: String): List<SearchResponse> {
-        val url = "$mainUrl/?s=${query.trim().replace(" ", "+")}"
-        val document = app.get(url, headers = defaultHeaders).document
+        val encoded = query.trim().replace(" ", "%20")
+        val apiUrl = "$mainUrl/wp-json/wp/v2/search?search=$encoded&per_page=20"
+        val results = mutableListOf<SearchResponse>()
+
+        try {
+            val jsonText = app.get(apiUrl, headers = defaultHeaders).text
+            val jsonArray = JSONArray(jsonText)
+            for (i in 0 until jsonArray.length()) {
+                val obj = jsonArray.getJSONObject(i)
+                val href = obj.optString("url")
+                val rawTitle = obj.optString("title")
+                if (href.contains("/anime/") && rawTitle.isNotBlank()) {
+                    val cleanTitle = rawTitle.replace("&#8211;", "-").replace("&#038;", "&").trim()
+                    results.add(
+                        newAnimeSearchResponse(cleanTitle, fixUrl(href), TvType.Anime)
+                    )
+                }
+            }
+        } catch (_: Exception) {
+        }
+
+        if (results.isNotEmpty()) return results.distinctBy { it.url }
+
+        val htmlUrl = "$mainUrl/?s=${query.trim().replace(" ", "+")}"
+        val document = app.get(htmlUrl, headers = defaultHeaders).document
         return document.select("div.result-item article, div.items article.item").mapNotNull {
             val link = it.selectFirst("div.details div.title a, div.data h3 a, h3 a") ?: return@mapNotNull null
             val title = link.text().ifBlank { it.selectFirst("img")?.attr("alt") ?: "" }.trim()
