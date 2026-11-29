@@ -12,6 +12,8 @@ class TokyvideoProvider : MainAPI() {
     override val hasDownloadSupport = true
     override val supportedTypes = setOf(TvType.TvSeries, TvType.Cartoon, TvType.Anime, TvType.Movie)
 
+    private val defaultHeaders = mapOf("User-Agent" to "Mozilla/5.0")
+
     override val mainPage = mainPageOf(
         "$mainUrl/br/desenhos?page=" to "Desenhos",
         "$mainUrl/br/series?page=" to "Séries",
@@ -21,10 +23,10 @@ class TokyvideoProvider : MainAPI() {
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         val url = if (page <= 1) request.data.removeSuffix("?page=") else "${request.data}$page"
-        val document = app.get(url).document
+        val document = app.get(url, headers = defaultHeaders).document
         val home = document.select("div.thumb-video").mapNotNull {
             it.toSearchResult()
-        }
+        }.distinctBy { it.url }
         return newHomePageResponse(request.name, home)
     }
 
@@ -48,28 +50,27 @@ class TokyvideoProvider : MainAPI() {
     }
 
     override suspend fun search(query: String): List<SearchResponse> {
-        val url = "$mainUrl/br/procurar?q=${query.replace(" ", "+")}"
-        val document = app.get(url).document
+        val url = "$mainUrl/br/buscar?q=${query.trim().replace(" ", "+")}"
+        val document = app.get(url, headers = defaultHeaders).document
         return document.select("div.thumb-video").mapNotNull {
             it.toSearchResult()
         }.distinctBy { it.url }
     }
 
     override suspend fun load(url: String): LoadResponse {
-        val document = app.get(url).document
+        val document = app.get(url, headers = defaultHeaders).document
 
-        // Se o usuário abriu um vídeo avulso que pertence a uma série, puxa a série completa automaticamente
         val parentSeriesHref = if (url.contains("/video/")) {
-            document.selectFirst("span.name-channel a[href*=/séries/], span.name-channel a[href*=/series/]")?.attr("href")
+            document.selectFirst("span.name-channel a[href*=/séries/], span.name-channel a[href*=/series/], a.info-uploader[href*=/séries/], a.info-uploader[href*=/series/]")?.attr("href")
         } else {
             null
         }
 
         val targetUrl = if (!parentSeriesHref.isNullOrBlank()) fixUrl(parentSeriesHref) else url
-        val targetDoc = if (targetUrl != url) app.get(targetUrl).document else document
+        val targetDoc = if (targetUrl != url) app.get(targetUrl, headers = defaultHeaders).document else document
 
         if (targetUrl.contains("/séries/") || targetUrl.contains("/series/")) {
-            val title = targetDoc.selectFirst("h2.series-detail--content--title")?.text()?.trim() ?: "Série"
+            val title = targetDoc.selectFirst("h2.series-detail--content--title, h1")?.text()?.trim() ?: "Série"
             val posterImg = targetDoc.selectFirst("div.series-detail--img img")
             val rawPoster = posterImg?.attr("data-src")?.ifBlank { posterImg.attr("src") } ?: ""
             val poster = if (rawPoster.startsWith("data:")) null else fixUrlNull(rawPoster)
@@ -80,11 +81,12 @@ class TokyvideoProvider : MainAPI() {
             var currentDoc = targetDoc
 
             while (pageNum <= 5) {
-                currentDoc.select("div#videos-container div.thumb-video").forEach { item ->
+                currentDoc.select("div#videos-container div.thumb-video, div.thumb-video").forEach { item ->
                     val a = item.selectFirst("div.thumb-video__meta h3 a, a.thumb-duracion") ?: return@forEach
                     val epUrl = fixUrl(a.attr("href"))
-                    val epName = a.text().trim()
-                    val thumbImg = item.selectFirst("a.thumb-duracion img")
+                    if (!epUrl.contains("/video/")) return@forEach
+                    val epName = a.text().ifBlank { a.attr("title") }.trim()
+                    val thumbImg = item.selectFirst("a.thumb-duracion img, img")
                     val rawThumb = thumbImg?.attr("data-src")?.ifBlank { thumbImg.attr("src") } ?: ""
                     val thumb = if (rawThumb.startsWith("data:")) null else fixUrlNull(rawThumb)
 
@@ -101,7 +103,7 @@ class TokyvideoProvider : MainAPI() {
                 val nextHref = currentDoc.selectFirst("li.pagination_item--next a")?.attr("href")
                 if (!nextHref.isNullOrBlank()) {
                     pageNum++
-                    currentDoc = app.get(fixUrl(nextHref)).document
+                    currentDoc = app.get(fixUrl(nextHref), headers = defaultHeaders).document
                 } else {
                     break
                 }
@@ -113,7 +115,7 @@ class TokyvideoProvider : MainAPI() {
                 this.plot = plot
             }
         } else {
-            val title = document.selectFirst("div.data-video__title h1")?.text()?.trim() ?: "Vídeo"
+            val title = document.selectFirst("div.data-video__title h1, h1")?.text()?.trim() ?: "Vídeo"
             val poster = fixUrlNull(document.selectFirst("meta[property=og:image]")?.attr("content"))
             val plot = document.selectFirst("p#resume")?.text()?.trim()
             return newMovieLoadResponse(title, url, TvType.Movie, url) {
@@ -129,7 +131,7 @@ class TokyvideoProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val document = app.get(data).document
+        val document = app.get(data, headers = defaultHeaders).document
         val videoSrc = document.selectFirst("video#tokyvideo_player source, video source")?.attr("src")
         if (!videoSrc.isNullOrBlank()) {
             callback.invoke(
