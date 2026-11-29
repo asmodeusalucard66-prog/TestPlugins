@@ -12,7 +12,11 @@ class AnimesOnlineCCProvider : MainAPI() {
     override val hasDownloadSupport = true
     override val supportedTypes = setOf(TvType.Anime, TvType.AnimeMovie)
 
-    private val defaultHeaders = mapOf("User-Agent" to "Mozilla/5.0")
+    private val defaultHeaders = mapOf(
+        "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Referer" to "$mainUrl/"
+    )
 
     override val mainPage = mainPageOf(
         "$mainUrl/genero/dublado/page/" to "Animes Dublados",
@@ -42,8 +46,8 @@ class AnimesOnlineCCProvider : MainAPI() {
     override suspend fun search(query: String): List<SearchResponse> {
         val url = "$mainUrl/?s=${query.trim().replace(" ", "+")}"
         val document = app.get(url, headers = defaultHeaders).document
-        return document.select("div.search-page div.result-item article, div.result-item article, div.items article.item").mapNotNull {
-            val link = it.selectFirst("div.details div.title a, div.data h3 a, h3 a, a") ?: return@mapNotNull null
+        return document.select("div.result-item article, div.items article.item").mapNotNull {
+            val link = it.selectFirst("div.details div.title a, div.data h3 a, h3 a") ?: return@mapNotNull null
             val title = link.text().ifBlank { it.selectFirst("img")?.attr("alt") ?: "" }.trim()
             if (title.isBlank()) return@mapNotNull null
             val href = fixUrl(link.attr("href"))
