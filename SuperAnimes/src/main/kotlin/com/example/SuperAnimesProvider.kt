@@ -12,8 +12,6 @@ class SuperAnimesProvider : MainAPI() {
     override val hasDownloadSupport = true
     override val supportedTypes = setOf(TvType.Anime, TvType.AnimeMovie)
 
-    private val defaultHeaders = mapOf("User-Agent" to "Mozilla/5.0")
-
     override val mainPage = mainPageOf(
         "$mainUrl/" to "Últimos Lançamentos",
         "$mainUrl/animes-dublado?page=" to "Animes Dublados",
@@ -23,16 +21,16 @@ class SuperAnimesProvider : MainAPI() {
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         val targetUrl = if (request.data == "$mainUrl/") request.data else "${request.data}$page"
-        val document = app.get(targetUrl, headers = defaultHeaders).document
-        val home = document.select("div.box-anime, ul.lista-animes li").mapNotNull {
+        val document = app.get(targetUrl).document
+        val home = document.select("div.box-anime").mapNotNull {
             it.toSearchResult()
-        }.distinctBy { it.url }
+        }
         return newHomePageResponse(request.name, home)
     }
 
     private fun Element.toSearchResult(): SearchResponse? {
-        val link = this.selectFirst("a.tt, a.thumb, a") ?: return null
-        val title = link.attr("title").ifBlank { this.selectFirst("a.tt, h2, h3, span")?.text() ?: link.text() }.trim()
+        val link = this.selectFirst("a.tt, a.thumb") ?: return null
+        val title = link.attr("title").ifBlank { link.text() }.trim()
         if (title.isBlank()) return null
         val href = fixUrl(link.attr("href"))
         val posterUrl = fixUrlNull(this.selectFirst("img")?.attr("src"))
@@ -42,15 +40,15 @@ class SuperAnimesProvider : MainAPI() {
     }
 
     override suspend fun search(query: String): List<SearchResponse> {
-        val url = "$mainUrl/busca/?search_query=${query.trim().replace(" ", "+")}"
-        val document = app.get(url, headers = defaultHeaders).document
-        return document.select("div.box-anime, ul.lista-animes li, div.item-anime, article").mapNotNull {
+        val url = "$mainUrl/busca/?search_query=${query.replace(" ", "+")}"
+        val document = app.get(url).document
+        return document.select("div.box-anime").mapNotNull {
             it.toSearchResult()
-        }.distinctBy { it.url }
+        }
     }
 
     override suspend fun load(url: String): LoadResponse {
-        val document = app.get(url, headers = defaultHeaders).document
+        val document = app.get(url).document
         val title = document.selectFirst("h1, h2.tt-padrao")?.text()?.replace("//", "")?.trim() ?: "Anime"
         val imgSrc = document.selectFirst("div.img-anime img")?.attr("src") ?: ""
         val ogImg = document.selectFirst("meta[property=og:image]")?.attr("content") ?: ""
@@ -62,7 +60,7 @@ class SuperAnimesProvider : MainAPI() {
 
         val seasonLink = document.selectFirst("a:contains(Ver todos Epis)")?.attr("href")
         val epDoc = if (!seasonLink.isNullOrBlank() && url.contains("/videos/")) {
-            app.get(fixUrl(seasonLink), headers = defaultHeaders).document
+            app.get(fixUrl(seasonLink)).document
         } else {
             document
         }
@@ -94,7 +92,7 @@ class SuperAnimesProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val document = app.get(data, headers = defaultHeaders).document
+        val document = app.get(data).document
         val sdUrl = document.selectFirst("link[itemprop=embedURL]")?.attr("href")
         if (!sdUrl.isNullOrBlank()) {
             val hdUrl = sdUrl.replace("/appsd2/", "/apphd2/")
