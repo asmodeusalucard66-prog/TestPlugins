@@ -50,35 +50,30 @@ class SuperAnimesProvider : MainAPI() {
 
     override suspend fun search(query: String): List<SearchResponse> {
         val cleanQuery = query.trim()
-        val encoded = cleanQuery.replace(" ", "+")
-        val results = mutableListOf<SearchResponse>()
-
-        try {
-            val searchDoc = app.get(
-                "$mainUrl/busca/?search_query=$encoded&btn-busca=",
-                headers = defaultHeaders
-            ).document
-            searchDoc.select("div.box-anime").mapNotNull { it.toSearchResult() }
-                .forEach { results.add(it) }
-        } catch (_: Exception) {
+        val firstChar = cleanQuery.firstOrNull()?.lowercaseChar() ?: 'a'
+        val letter = when {
+            firstChar in 'a'..'z' -> firstChar.toString()
+            firstChar.isDigit() -> "0-9"
+            else -> "a"
         }
 
-        if (results.isEmpty()) {
-            val firstChar = cleanQuery.firstOrNull()?.lowercaseChar() ?: 'a'
-            val letter = if (firstChar in 'a'..'z') firstChar.toString() else "todos"
-            val fallbackUrls = listOf(
-                "$mainUrl/animes-dublado/letra-$letter",
-                "$mainUrl/anime/letra-$letter"
-            )
-            for (url in fallbackUrls) {
-                try {
-                    val doc = app.get(url, headers = defaultHeaders).document
-                    doc.select("div.box-anime").mapNotNull { it.toSearchResult() }
-                        .filter { it.name.contains(cleanQuery, ignoreCase = true) }
-                        .forEach { results.add(it) }
-                } catch (_: Exception) {
-                }
+        val results = mutableListOf<SearchResponse>()
+        val urlsToCheck = listOf(
+            "$mainUrl/animes-dublado/letra-$letter",
+            "$mainUrl/anime/letra-$letter",
+            "$mainUrl/animes-dublado",
+            "$mainUrl/anime"
+        )
+
+        for (url in urlsToCheck) {
+            try {
+                val doc = app.get(url, headers = defaultHeaders).document
+                doc.select("div.box-anime").mapNotNull { it.toSearchResult() }
+                    .filter { it.name.contains(cleanQuery, ignoreCase = true) }
+                    .forEach { results.add(it) }
+            } catch (_: Exception) {
             }
+            if (results.isNotEmpty()) break
         }
 
         return results.distinctBy { it.url }
