@@ -2,6 +2,7 @@ package com.example
 
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
+import java.net.URLEncoder
 import org.jsoup.nodes.Element
 
 class ExampleProvider : MainAPI() {
@@ -94,7 +95,8 @@ class ExampleProvider : MainAPI() {
 
     override suspend fun search(query: String): List<SearchResponse> {
         val baseUrl = getActiveUrl()
-        val document = app.get("$baseUrl/browse.php?keywords=${query.trim().replace(" ", "+")}").document
+        val encodedQuery = URLEncoder.encode(query.trim(), "UTF-8")
+        val document = app.get("$baseUrl/search.php?keywords=$encodedQuery").document
         val items = document.select("li.col-xs-6, div.pm-video-thumb")
         return items.mapNotNull { it.toSearchResult(baseUrl) }
     }
