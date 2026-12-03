@@ -5,7 +5,7 @@ import com.lagradost.cloudstream3.utils.*
 import org.jsoup.nodes.Element
 
 class ExampleProvider : MainAPI() {
-    override var mainUrl = "https://redecanais.in"
+    override var mainUrl = "https://redecanais.by"
     override var name = "RedeCanais"
     override val hasMainPage = true
     override var lang = "pt-br"
@@ -17,9 +17,8 @@ class ExampleProvider : MainAPI() {
     )
 
     private val backupUrls = listOf(
-        "https://redecanais.in",
-        "https://redecanais.in",
-        "https://redecanais.ga",
+        "https://redecanais.by",
+        "https://redecanais.af",
         "https://redecanais.dev",
         "https://redecanais.ee",
         "https://redecanais.ps",
