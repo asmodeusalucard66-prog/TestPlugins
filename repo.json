@@ -1,6 +1,6 @@
 {
-  "name": "Meus Animes Brasil",
-  "description": "RedeCanais, Super Animes, Tokyvideo, AnimesOnlineCC, MeusAnimes e AnimeQ",
+  "name": "01 - TestPlugins",
+  "description": "Meus Plugins PT-BR",
   "manifestVersion": 1,
   "pluginLists": [
     "https://raw.githubusercontent.com/asmodeusalucard66-prog/TestPlugins/builds/plugins.json"
