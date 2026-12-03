@@ -1,6 +1,6 @@
 {
-  "name": "01 - TestPlugins",
-  "description": "Meus Plugins PT-BR",
+  "name": "01 - Meus Animes Brasil",
+  "description": "Meus Animes Brasil",
   "manifestVersion": 1,
   "pluginLists": [
     "https://raw.githubusercontent.com/asmodeusalucard66-prog/TestPlugins/builds/plugins.json"
