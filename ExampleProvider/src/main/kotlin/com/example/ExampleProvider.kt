@@ -1,10 +1,10 @@
-package com.lagradost
+package com.example
 
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
 import org.jsoup.nodes.Element
 
-class RedeCanaisProvider : MainAPI() {
+class ExampleProvider : MainAPI() {
     override var mainUrl = "https://redecanais.in"
     override var name = "RedeCanais"
     override val hasMainPage = true
