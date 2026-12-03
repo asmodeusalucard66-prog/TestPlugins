@@ -117,9 +117,11 @@ class ExampleProvider : MainAPI() {
             ?: doc.selectFirst("meta[property=og:title]")?.attr("content")?.substringBefore(" - RedeCanais")?.trim()
             ?: "Sem Título"
 
+        val descContainer: Element? = doc.selectFirst("div.pm-category-description")
+        val descImgSrc: String? = descContainer?.selectFirst("p img, img")?.attr("src")
         val ogImage: String? = doc.selectFirst("meta[property=og:image]")?.attr("content")
         val imgSrc: String? = doc.selectFirst(".pm-video-poster img, #video-wrapper img")?.attr("src")
-        val poster: String? = fixUrlNull(ogImage ?: imgSrc)
+        val poster: String? = fixUrlNull(descImgSrc ?: ogImage ?: imgSrc)
 
         val descEl: Element? = doc.selectFirst("div.pm-video-description, div[itemprop=description], meta[name=description]")
         val plot: String? = if (descEl == null) {
@@ -130,42 +132,65 @@ class ExampleProvider : MainAPI() {
             descEl.text().trim()
         }
 
-        val episodeElements = doc.select("ul#pm-grid li, ul.pm-ul-browse-videos li")
-            .filter { li ->
-                val href: String = li.selectFirst("a[href]")?.attr("href").orEmpty()
-                href.isNotBlank() && !href.contains("lista-de-episodios", ignoreCase = true)
-            }
+        // Extrai episódios da lista em div.pm-category-description respeitando as temporadas
+        val episodes = mutableListOf<Episode>()
+        if (descContainer != null) {
+            var currentSeason = 1
+            var epCounter = 0
 
-        if (episodeElements.isNotEmpty()) {
-            val episodes = episodeElements.mapIndexedNotNull { index, li ->
-                val anchor: Element = li.selectFirst("a[href]") ?: return@mapIndexedNotNull null
-                val epUrl: String? = fixUrlNull(anchor.attr("href"))
-                if (epUrl.isNullOrBlank()) return@mapIndexedNotNull null
+            val bodyNodes = descContainer.selectFirst("p")?.childNodes() ?: descContainer.childNodes()
+            for (node in bodyNodes) {
+                if (node is Element) {
+                    val nodeText = node.text().trim()
+                    val seasonMatch = Regex("""(\d+)[ªa°]?\s*Temporada""", RegexOption.IGNORE_CASE)
+                        .find(nodeText)
+                    if (seasonMatch != null) {
+                        seasonMatch.groupValues.getOrNull(1)?.toIntOrNull()?.let {
+                            currentSeason = it
+                        }
+                    }
 
-                val epTitle: String = li.selectFirst("h3 a, .pm-video-li-title a")?.text()?.trim()
-                    ?.takeIf { it.isNotBlank() }
-                    ?: anchor.attr("title").trim().takeIf { it.isNotBlank() }
-                    ?: "Episódio ${index + 1}"
+                    val links = if (node.tagName().equals("a", ignoreCase = true)) {
+                        listOf(node)
+                    } else {
+                        node.select("a[href]")
+                    }
 
-                val epImg: Element? = li.selectFirst("img")
-                val rawEpThumb: String? = epImg?.attr("data-echo")?.takeIf { it.isNotBlank() }
-                    ?: epImg?.attr("src")
-                val epThumb: String? = fixUrlNull(rawEpThumb)
+                    for (a in links) {
+                        val rawHref = a.attr("href")
+                        val epUrl = fixUrlNull(rawHref) ?: continue
+                        if (epUrl.contains("lista-de-episodios", ignoreCase = true)) continue
 
-                val seasonNum = Regex("""(\d+)[ªa°]?\s*Temporada""", RegexOption.IGNORE_CASE)
-                    .find(epTitle)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 1
-                val epNum = Regex("""Epis[óo]dio\s*(\d+)""", RegexOption.IGNORE_CASE)
-                    .find(epTitle)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: (index + 1)
+                        epCounter++
+                        val prevText = node.previousSibling()?.toString()
+                            ?.replace(Regex("<[^>]*>"), "")
+                            ?.trim()
+                            .orEmpty()
 
-                newEpisode(epUrl) {
-                    this.name = epTitle
-                    this.season = seasonNum
-                    this.episode = epNum
-                    this.posterUrl = epThumb
+                        val epNumFromHref = Regex("""episodio-(\d+)""", RegexOption.IGNORE_CASE)
+                            .find(rawHref)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                        val epNum = epNumFromHref ?: epCounter
+
+                        val epLabel = prevText.removeSuffix("-").trim()
+                            .takeIf { it.isNotBlank() }
+                            ?: "Episódio ${epNum.toString().padStart(2, '0')}"
+
+                        episodes.add(
+                            newEpisode(epUrl) {
+                                this.name = epLabel
+                                this.season = currentSeason
+                                this.episode = epNum
+                                this.posterUrl = poster
+                            }
+                        )
+                    }
                 }
-            }.distinctBy { it.data }
+            }
+        }
 
-            return newTvSeriesLoadResponse(rawTitle, cleanUrl, TvType.TvSeries, episodes) {
+        val uniqueEpisodes = episodes.distinctBy { it.data }
+        if (uniqueEpisodes.isNotEmpty()) {
+            return newTvSeriesLoadResponse(rawTitle, cleanUrl, TvType.TvSeries, uniqueEpisodes) {
                 this.posterUrl = poster
                 this.plot = plot
             }
