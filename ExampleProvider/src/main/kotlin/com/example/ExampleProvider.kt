@@ -1,15 +1,14 @@
-package com.example
+package com.lagradost
 
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
 import org.jsoup.nodes.Element
 
-class ExampleProvider : MainAPI() {
-    override var mainUrl = "https://redecanais.ga"
+class RedeCanaisProvider : MainAPI() {
+    override var mainUrl = "https://redecanais.in"
     override var name = "RedeCanais"
     override val hasMainPage = true
     override var lang = "pt-br"
-    override val hasDownloadSupport = true
     override val supportedTypes = setOf(
         TvType.Movie,
         TvType.TvSeries,
@@ -17,79 +16,142 @@ class ExampleProvider : MainAPI() {
         TvType.Cartoon
     )
 
+    // Lista de espelhos/domínios reserva (coloque sempre o mais recente no topo)
+    private val backupUrls = listOf(
+        "https://redecanais.in",
+        "https://redecanais.ga",
+        "https://redecanais.dev",
+        "https://redecanais.ee",
+        "https://redecanais.ps",
+        "https://redecanais.la"
+    )
+
+    private var resolvedUrl: String? = null
+
+    private suspend fun getActiveUrl(): String {
+        resolvedUrl?.let { return it }
+        for (url in backupUrls) {
+            try {
+                val res = app.get(url, timeout = 4)
+                if (res.isSuccessful && res.text.contains("RedeCanais", ignoreCase = true)) {
+                    resolvedUrl = url
+                    mainUrl = url
+                    return url
+                }
+            } catch (_: Exception) {
+                // Domínio fora do ar ou bloqueado, testa o próximo
+            }
+        }
+        return mainUrl
+    }
+
     override val mainPage = mainPageOf(
-        "$mainUrl/browse-desenhos-videos-" to "Desenhos",
-        "$mainUrl/browse-series-videos-" to "Séries",
-        "$mainUrl/browse-animes-videos-" to "Animes",
-        "$mainUrl/browse-filmes-videos-" to "Filmes"
+        "browse-filmes-videos-1-date.html" to "Filmes Adicionados",
+        "browse-series-videos-1-date.html" to "Séries Adicionadas",
+        "browse-animes-videos-1-date.html" to "Animes Adicionados",
+        "browse-desenhos-videos-1-date.html" to "Desenhos Adicionados"
     )
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
-        val url = "${request.data}$page-date.html"
-        val document = app.get(url).document
-        val home = document.select("ul#pm-grid li").mapNotNull {
-            it.toSearchResult()
+        val baseUrl = getActiveUrl()
+        val pageUrl = request.data.replace("-1-date.html", "-$page-date.html")
+        val document = app.get("$baseUrl/$pageUrl").document
+        val home = document.select("li.col-xs-6, div.pm-video-thumb").mapNotNull {
+            it.toSearchResult(baseUrl)
         }
         return newHomePageResponse(request.name, home)
     }
 
-    private fun Element.toSearchResult(): SearchResponse? {
-        val titleElement = this.selectFirst("h3 a") ?: return null
-        val title = titleElement.text().trim()
-        val href = fixUrl(titleElement.attr("href"))
-        val posterUrl = fixUrlNull(this.selectFirst("img")?.attr("src"))
-        return newTvSeriesSearchResponse(title, href, TvType.TvSeries) {
-            this.posterUrl = posterUrl
+    private fun Element.toSearchResult(baseUrl: String): SearchResponse? {
+        val linkTag = this.selectFirst("a[href]") ?: return null
+        val href = fixUrl(linkTag.attr("href"), baseUrl)
+        val title = this.selectFirst("h3 a, .pm-title-link, img")?.let {
+            it.attr("title").ifBlank { it.attr("alt").ifBlank { it.text() } }
+        }?.trim() ?: return null
+
+        val posterUrl = this.selectFirst("img")?.let {
+            fixUrlNull(it.attr("data-echo").ifBlank { it.attr("src") }, baseUrl)
+        }
+
+        val isMovie = href.contains("-dublado-", ignoreCase = true) &&
+                !href.contains("temporada", ignoreCase = true) &&
+                !href.contains("episodio", ignoreCase = true)
+
+        return if (isMovie) {
+            newMovieSearchResponse(title, href, TvType.Movie) {
+                this.posterUrl = posterUrl
+            }
+        } else {
+            newTvSeriesSearchResponse(title, href, TvType.TvSeries) {
+                this.posterUrl = posterUrl
+            }
         }
     }
 
+    private fun fixUrl(url: String, baseUrl: String): String {
+        if (url.startsWith("http")) return url
+        return if (url.startsWith("/")) "$baseUrl$url" else "$baseUrl/$url"
+    }
+
+    private fun fixUrlNull(url: String?, baseUrl: String): String? {
+        if (url.isNullOrBlank()) return null
+        return fixUrl(url, baseUrl)
+    }
+
     override suspend fun search(query: String): List<SearchResponse> {
-        val url = "$mainUrl/search.php?keywords=${query.replace(" ", "+")}"
-        val document = app.get(url).document
-        return document.select("ul#pm-grid li").mapNotNull {
-            it.toSearchResult()
+        val baseUrl = getActiveUrl()
+        val document = app.get("$baseUrl/browse.php?keywords=${query.trim().replace(" ", "+")}").document
+        return document.select("li.col-xs-6, div.pm-video-thumb").mapNotNull {
+            it.toSearchResult(baseUrl)
         }
     }
 
     override suspend fun load(url: String): LoadResponse {
-        val document = app.get(url).document
-        val title = document.selectFirst("h1")?.text()?.trim() ?: "Sem Título"
-        val poster = fixUrlNull(document.selectFirst("meta[property=og:image]")?.attr("content"))
-        val description = document.selectFirst("meta[name=description]")?.attr("content")
+        val baseUrl = getActiveUrl()
+        val targetUrl = url.replace(Regex("https?://[^/]+"), baseUrl)
+        val document = app.get(targetUrl).document
 
-        val episodes = mutableListOf<Episode>()
-        var currentSeason = 1
+        val title = document.selectFirst("h1, div.pm-video-heading h1")?.text()?.trim() ?: "Sem título"
+        val poster = document.selectFirst("meta[property=og:image]")?.attr("content")
+            ?.let { fixUrlNull(it, baseUrl) }
+        val description = document.selectFirst("div.pm-video-description p, meta[name=description]")?.let {
+            it.text().ifBlank { it.attr("content") }
+        }
 
-        document.select("div[itemprop=description] p").forEach { p ->
-            val seasonText = p.selectFirst("span strong")?.text()
-            if (seasonText != null && seasonText.contains("Temporada", ignoreCase = true)) {
-                currentSeason = seasonText.filter { it.isDigit() }.toIntOrNull() ?: currentSeason
+        val episodeLinks = document.select("div.pm-video-description a[href*=-episodio-], a[href*=player3]")
+        if (episodeLinks.isEmpty()) {
+            return newMovieLoadResponse(title, targetUrl, TvType.Movie, targetUrl) {
+                this.posterUrl = poster
+                this.plot = description
             }
-            p.select("a").forEach { link ->
-                val epUrl = fixUrl(link.attr("href"))
-                val epName = link.parent()?.parent()?.text()
-                    ?.replace("Assistir", "")
-                    ?.replace("-", "")
-                    ?.trim() ?: "Episódio"
+        }
+
+        var currentSeason = 1
+        val episodes = mutableListOf<Episode>()
+
+        document.select("div.pm-video-description p, div.pm-video-description a").forEach { el ->
+            val text = el.text().trim()
+            val seasonMatch = Regex("(\\d+)[ªºa]?\\s*Temporada", RegexOption.IGNORE_CASE).find(text)
+            if (seasonMatch != null) {
+                currentSeason = seasonMatch.groupValues[1].toIntOrNull() ?: currentSeason
+            }
+            if (el.tagName() == "a" && el.attr("href").contains("episodio", ignoreCase = true)) {
+                val epUrl = fixUrl(el.attr("href"), baseUrl)
+                val epNum = Regex("Epis[oó]dio\\s*(\\d+)", RegexOption.IGNORE_CASE)
+                    .find(text)?.groupValues?.get(1)?.toIntOrNull()
                 episodes.add(
                     newEpisode(epUrl) {
-                        this.name = epName
+                        this.name = text.ifBlank { "Episódio ${episodes.size + 1}" }
                         this.season = currentSeason
+                        this.episode = epNum ?: (episodes.size + 1)
                     }
                 )
             }
         }
 
-        return if (episodes.isNotEmpty()) {
-            newTvSeriesLoadResponse(title, url, TvType.TvSeries, episodes) {
-                this.posterUrl = poster
-                this.plot = description
-            }
-        } else {
-            newMovieLoadResponse(title, url, TvType.Movie, url) {
-                this.posterUrl = poster
-                this.plot = description
-            }
+        return newTvSeriesLoadResponse(title, targetUrl, TvType.TvSeries, episodes) {
+            this.posterUrl = poster
+            this.plot = description
         }
     }
 
@@ -99,30 +161,35 @@ class ExampleProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val document = app.get(data).document
-        val iframeSrc = document.selectFirst("iframe[name=Player]")?.attr("src") ?: return false
-        val playerUrl = fixUrl(iframeSrc)
+        val baseUrl = getActiveUrl()
+        val targetUrl = data.replace(Regex("https?://[^/]+"), baseUrl)
+        val document = app.get(targetUrl, referer = baseUrl).document
 
-        val playerHtml = app.get(playerUrl, referer = data).text
-        val videoRegex = Regex("""(https?://[^\s"'<>]+\.(?:m3u8|mp4)[^\s"'<>]*)""")
-        val match = videoRegex.find(playerHtml)?.groupValues?.get(1)
+        val iframeSrc = document.selectFirst("iframe[src*=player], iframe[src*=redecanaistv], iframe[src*=rc]")
+            ?.attr("src")?.let { fixUrl(it, baseUrl) } ?: targetUrl
 
-        if (match != null) {
+        val playerDoc = app.get(iframeSrc, referer = targetUrl).text
+
+        // Extrai link direto .mp4 / .m3u8 ou iframe secundário do player
+        val directStream = Regex("""["'](https?://[^"']+\.(?:mp4|m3u8)[^"']*)["']""")
+            .find(playerDoc)?.groupValues?.get(1)
+
+        if (!directStream.isNullOrBlank()) {
             callback.invoke(
                 newExtractorLink(
-                    source = this.name,
-                    name = this.name,
-                    url = match,
-                    type = if (match.contains(".m3u8")) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+                    source = name,
+                    name = "$name (1080p)",
+                    url = directStream,
+                    type = if (directStream.contains(".m3u8")) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
                 ) {
-                    this.referer = playerUrl
+                    this.referer = iframeSrc
+                    this.quality = Qualities.P1080.value
                 }
-            
             )
             return true
         }
 
-        loadExtractor(playerUrl, data, subtitleCallback, callback)
+        loadExtractor(iframeSrc, targetUrl, subtitleCallback, callback)
         return true
     }
 }
