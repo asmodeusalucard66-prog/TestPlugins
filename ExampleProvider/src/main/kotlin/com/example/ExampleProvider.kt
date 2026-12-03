@@ -16,8 +16,8 @@ class ExampleProvider : MainAPI() {
         TvType.Cartoon
     )
 
-    // Lista de espelhos/domínios reserva (coloque sempre o mais recente no topo)
     private val backupUrls = listOf(
+        "https://redecanais.in",
         "https://redecanais.in",
         "https://redecanais.ga",
         "https://redecanais.dev",
@@ -39,7 +39,6 @@ class ExampleProvider : MainAPI() {
                     return url
                 }
             } catch (_: Exception) {
-                // Domínio fora do ar ou bloqueado, testa o próximo
             }
         }
         return mainUrl
@@ -56,22 +55,23 @@ class ExampleProvider : MainAPI() {
         val baseUrl = getActiveUrl()
         val pageUrl = request.data.replace("-1-date.html", "-$page-date.html")
         val document = app.get("$baseUrl/$pageUrl").document
-        val home = document.select("li.col-xs-6, div.pm-video-thumb").mapNotNull {
-            it.toSearchResult(baseUrl)
-        }
+        val items = document.select("li.col-xs-6, div.pm-video-thumb")
+        val home = items.mapNotNull { it.toSearchResult(baseUrl) }
         return newHomePageResponse(request.name, home)
     }
 
     private fun Element.toSearchResult(baseUrl: String): SearchResponse? {
-        val linkTag = this.selectFirst("a[href]") ?: return null
+        val linkTag: Element = this.selectFirst("a[href]") ?: return null
         val href = fixUrl(linkTag.attr("href"), baseUrl)
-        val title = this.selectFirst("h3 a, .pm-title-link, img")?.let {
+
+        val titleEl: Element? = this.selectFirst("h3 a, .pm-title-link, img")
+        val title: String = titleEl?.let {
             it.attr("title").ifBlank { it.attr("alt").ifBlank { it.text() } }
         }?.trim() ?: return null
 
-        val posterUrl = this.selectFirst("img")?.let {
-            fixUrlNull(it.attr("data-echo").ifBlank { it.attr("src") }, baseUrl)
-        }
+        val imgEl: Element? = this.selectFirst("img")
+        val rawImg: String? = imgEl?.let { it.attr("data-echo").ifBlank { it.attr("src") } }
+        val posterUrl: String? = fixUrlNull(rawImg, baseUrl)
 
         val isMovie = href.contains("-dublado-", ignoreCase = true) &&
                 !href.contains("temporada", ignoreCase = true) &&
@@ -101,9 +101,8 @@ class ExampleProvider : MainAPI() {
     override suspend fun search(query: String): List<SearchResponse> {
         val baseUrl = getActiveUrl()
         val document = app.get("$baseUrl/browse.php?keywords=${query.trim().replace(" ", "+")}").document
-        return document.select("li.col-xs-6, div.pm-video-thumb").mapNotNull {
-            it.toSearchResult(baseUrl)
-        }
+        val items = document.select("li.col-xs-6, div.pm-video-thumb")
+        return items.mapNotNull { it.toSearchResult(baseUrl) }
     }
 
     override suspend fun load(url: String): LoadResponse {
@@ -111,12 +110,14 @@ class ExampleProvider : MainAPI() {
         val targetUrl = url.replace(Regex("https?://[^/]+"), baseUrl)
         val document = app.get(targetUrl).document
 
-        val title = document.selectFirst("h1, div.pm-video-heading h1")?.text()?.trim() ?: "Sem título"
-        val poster = document.selectFirst("meta[property=og:image]")?.attr("content")
-            ?.let { fixUrlNull(it, baseUrl) }
-        val description = document.selectFirst("div.pm-video-description p, meta[name=description]")?.let {
-            it.text().ifBlank { it.attr("content") }
-        }
+        val titleEl: Element? = document.selectFirst("h1, div.pm-video-heading h1")
+        val title: String = titleEl?.text()?.trim() ?: "Sem título"
+
+        val posterMeta: Element? = document.selectFirst("meta[property=og:image]")
+        val poster: String? = fixUrlNull(posterMeta?.attr("content"), baseUrl)
+
+        val descEl: Element? = document.selectFirst("div.pm-video-description p, meta[name=description]")
+        val description: String? = descEl?.let { it.text().ifBlank { it.attr("content") } }
 
         val episodeLinks = document.select("div.pm-video-description a[href*=-episodio-], a[href*=player3]")
         if (episodeLinks.isEmpty()) {
@@ -128,8 +129,9 @@ class ExampleProvider : MainAPI() {
 
         var currentSeason = 1
         val episodes = mutableListOf<Episode>()
+        val descNodes = document.select("div.pm-video-description p, div.pm-video-description a")
 
-        document.select("div.pm-video-description p, div.pm-video-description a").forEach { el ->
+        for (el in descNodes) {
             val text = el.text().trim()
             val seasonMatch = Regex("(\\d+)[ªºa]?\\s*Temporada", RegexOption.IGNORE_CASE).find(text)
             if (seasonMatch != null) {
@@ -165,14 +167,13 @@ class ExampleProvider : MainAPI() {
         val targetUrl = data.replace(Regex("https?://[^/]+"), baseUrl)
         val document = app.get(targetUrl, referer = baseUrl).document
 
-        val iframeSrc = document.selectFirst("iframe[src*=player], iframe[src*=redecanaistv], iframe[src*=rc]")
-            ?.attr("src")?.let { fixUrl(it, baseUrl) } ?: targetUrl
+        val iframeEl: Element? = document.selectFirst("iframe[src*=player], iframe[src*=redecanaistv], iframe[src*=rc]")
+        val iframeSrc: String = iframeEl?.attr("src")?.let { fixUrl(it, baseUrl) } ?: targetUrl
 
         val playerDoc = app.get(iframeSrc, referer = targetUrl).text
 
-        // Extrai link direto .mp4 / .m3u8 ou iframe secundário do player
-        val directStream = Regex("""["'](https?://[^"']+\.(?:mp4|m3u8)[^"']*)["']""")
-            .find(playerDoc)?.groupValues?.get(1)
+        val directStream: String? = Regex("""["'](https?://[^"']+\.(?:mp4|m3u8)[^"']*)["']""")
+            .find(playerDoc)?.groupValues?.getOrNull(1)
 
         if (!directStream.isNullOrBlank()) {
             callback.invoke(
