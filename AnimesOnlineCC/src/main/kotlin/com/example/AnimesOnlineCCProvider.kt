@@ -5,7 +5,11 @@ import com.lagradost.cloudstream3.utils.*
 import org.jsoup.nodes.Element
 
 class AnimesOnlineCCProvider : MainAPI() {
-    override var mainUrl = "https://animesonlinecc.to"
+    private val knownDomains = listOf(
+        "https://animesonlinecc.to"
+    )
+
+    override var mainUrl = knownDomains.first()
     override var name = "AnimesOnlineCC"
     override val hasMainPage = true
     override var lang = "pt-br"
@@ -18,6 +22,23 @@ class AnimesOnlineCCProvider : MainAPI() {
         "Referer" to "$mainUrl/"
     )
 
+    private fun headersFor(refererUrl: String = "$mainUrl/"): Map<String, String> =
+        defaultHeaders + mapOf("Referer" to refererUrl)
+
+    private suspend fun getActiveBaseUrl(): String {
+        for (domain in knownDomains) {
+            try {
+                val res = app.get(domain, headers = headersFor("$domain/"), timeout = 10)
+                if (res.isSuccessful) {
+                    mainUrl = domain
+                    return domain
+                }
+            } catch (_: Exception) {
+            }
+        }
+        return mainUrl
+    }
+
     override val mainPage = mainPageOf(
         "$mainUrl/genero/dublado/page/" to "Animes Dublados",
         "$mainUrl/genero/legendado/page/" to "Animes Legendados",
@@ -25,8 +46,10 @@ class AnimesOnlineCCProvider : MainAPI() {
     )
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
-        val url = if (page <= 1) request.data.removeSuffix("page/") else "${request.data}$page/"
-        val document = app.get(url, headers = defaultHeaders).document
+        val baseUrl = getActiveBaseUrl()
+        val rawUrl = request.data.replace(Regex("^https?://[^/]+"), baseUrl)
+        val url = if (page <= 1) rawUrl.removeSuffix("page/") else "${rawUrl}$page/"
+        val document = app.get(url, headers = headersFor("$baseUrl/")).document
         val home = document.select("div.items article.item").mapNotNull {
             it.toSearchResult()
         }
@@ -45,32 +68,45 @@ class AnimesOnlineCCProvider : MainAPI() {
 
     override suspend fun search(query: String): List<SearchResponse> {
         val cleanQuery = query.trim()
-        val firstChar = cleanQuery.firstOrNull()?.lowercaseChar() ?: 'a'
+        if (cleanQuery.isBlank()) return emptyList()
+
+        val baseUrl = getActiveBaseUrl()
         val results = mutableListOf<SearchResponse>()
 
-        val pagesToCheck = listOf(
-            "$mainUrl/genero/dublado/",
-            "$mainUrl/genero/legendado/",
-            "$mainUrl/anime/"
-        )
-
-        for (baseUrl in pagesToCheck) {
-            for (page in 1..3) {
-                try {
-                    val pageUrl = if (page == 1) baseUrl else "${baseUrl}page/$page/"
-                    val doc = app.get(pageUrl, headers = defaultHeaders).document
-                    doc.select("div.items article.item").mapNotNull { it.toSearchResult() }
-                        .filter { it.name.contains(cleanQuery, ignoreCase = true) }
-                        .forEach { results.add(it) }
-                } catch (_: Exception) {
-                }
-            }
-            if (results.isNotEmpty()) break
+        try {
+            val encoded = java.net.URLEncoder.encode(cleanQuery, "UTF-8")
+            val searchDoc = app.get("$baseUrl/?s=$encoded", headers = headersFor("$baseUrl/")).document
+            searchDoc.select("div.items article.item").mapNotNull { it.toSearchResult() }
+                .forEach { results.add(it) }
+        } catch (_: Exception) {
         }
 
+        if (results.isEmpty()) {
+            val pagesToCheck = listOf(
+                "$baseUrl/genero/dublado/",
+                "$baseUrl/genero/legendado/",
+                "$baseUrl/anime/"
+            )
+
+            for (sectionUrl in pagesToCheck) {
+                for (page in 1..3) {
+                    try {
+                        val pageUrl = if (page == 1) sectionUrl else "${sectionUrl}page/$page/"
+                        val doc = app.get(pageUrl, headers = headersFor("$baseUrl/")).document
+                        doc.select("div.items article.item").mapNotNull { it.toSearchResult() }
+                            .filter { it.name.contains(cleanQuery, ignoreCase = true) }
+                            .forEach { results.add(it) }
+                    } catch (_: Exception) {
+                    }
+                }
+                if (results.isNotEmpty()) break
+            }
+        }
+
+        val firstChar = cleanQuery.firstOrNull()?.lowercaseChar() ?: 'a'
         if (results.isEmpty() && firstChar in 'a'..'z') {
             try {
-                val letterDoc = app.get("$mainUrl/letra/$firstChar/", headers = defaultHeaders).document
+                val letterDoc = app.get("$baseUrl/letra/$firstChar/", headers = headersFor("$baseUrl/")).document
                 letterDoc.select("div.items article.item, table tbody tr").mapNotNull { row ->
                     val link = row.selectFirst("div.data h3 a, td.bb a, a") ?: return@mapNotNull null
                     val title = link.text().trim()
@@ -89,7 +125,9 @@ class AnimesOnlineCCProvider : MainAPI() {
     }
 
     override suspend fun load(url: String): LoadResponse {
-        val document = app.get(url, headers = defaultHeaders).document
+        val baseUrl = getActiveBaseUrl()
+        val fixedUrl = fixUrl(url)
+        val document = app.get(fixedUrl, headers = headersFor("$baseUrl/")).document
         val title = document.selectFirst("div.sheader div.data h1")?.text()
             ?.replace("Todos os Episodios Online", "", ignoreCase = true)
             ?.trim() ?: "Anime"
@@ -124,7 +162,7 @@ class AnimesOnlineCCProvider : MainAPI() {
         }
 
         val dubStatus = if (title.contains("Dublado", true)) DubStatus.Dubbed else DubStatus.Subbed
-        return newAnimeLoadResponse(title, url, TvType.Anime) {
+        return newAnimeLoadResponse(title, fixedUrl, TvType.Anime) {
             this.posterUrl = poster
             this.plot = plot
             this.year = year
@@ -138,18 +176,63 @@ class AnimesOnlineCCProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val document = app.get(data, headers = defaultHeaders).document
+        val baseUrl = getActiveBaseUrl()
+        val fixedData = fixUrl(data)
+        val document = app.get(fixedData, headers = headersFor("$baseUrl/")).document
         var found = false
 
-        document.select("div.playex div.play-box-iframe iframe").forEach { iframe ->
-            val src = iframe.attr("src")
-            if (src.isNotBlank()) {
-                val fixedSrc = fixUrl(src)
-                if (loadExtractor(fixedSrc, data, subtitleCallback, callback)) {
-                    found = true
+        val iframes = document.select("div.playex div.play-box-iframe iframe, iframe").mapNotNull { iframe ->
+            val src = iframe.attr("src").trim()
+            if (src.isBlank()) null else fixUrl(src)
+        }.distinct()
+
+        val videoplaybackRegex = Regex("""https?://[^\s"'<>\\]+googlevideo\.com/videoplayback[^\s"'<>\\]*""")
+
+        for (iframeUrl in iframes) {
+            if (iframeUrl.contains("blogger.com/video.g", ignoreCase = true)) {
+                try {
+                    val bloggerHtml = app.get(iframeUrl, headers = headersFor(fixedData)).text
+                    val streamUrls = videoplaybackRegex.findAll(bloggerHtml)
+                        .map { match ->
+                            match.value
+                                .replace("\\u0026", "&")
+                                .replace("\\/", "/")
+                                .replace("&amp;", "&")
+                        }
+                        .distinct()
+                        .toList()
+
+                    if (streamUrls.isNotEmpty()) {
+                        streamUrls.forEachIndexed { idx, streamUrl ->
+                            val label = if (streamUrls.size > 1) "$name - Blogger #${idx + 1}" else "$name - Blogger"
+                            callback(
+                                newExtractorLink(
+                                    source = name,
+                                    name = label,
+                                    url = streamUrl,
+                                    type = ExtractorLinkType.VIDEO
+                                ) {
+                                    this.referer = "https://www.blogger.com/"
+                                    this.headers = mapOf(
+                                        "User-Agent" to defaultHeaders["User-Agent"]!!,
+                                        "Referer" to "https://www.blogger.com/"
+                                    )
+                                    this.quality = Qualities.Unknown.value
+                                }
+                            )
+                            found = true
+                        }
+                        continue
+                    }
+                } catch (_: Exception) {
                 }
             }
+
+            if (loadExtractor(iframeUrl, fixedData, subtitleCallback, callback)) {
+                found = true
+            }
         }
+
         return found
     }
 }
