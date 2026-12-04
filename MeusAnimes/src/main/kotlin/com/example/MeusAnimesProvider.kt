@@ -12,6 +12,12 @@ class MeusAnimesProvider : MainAPI() {
     override val hasDownloadSupport = true
     override val supportedTypes = setOf(TvType.Anime, TvType.AnimeMovie)
 
+    private val defaultHeaders = mapOf(
+        "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        "Accept" to "application/json, text/plain, */*;q=0.8",
+        "Accept-Language" to "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7"
+    )
+
     override val mainPage = mainPageOf(
         "$mainUrl/g/dublado/page/" to "Animes Dublados",
         "$mainUrl/g/legendado/page/" to "Animes Legendados",
@@ -93,6 +99,113 @@ class MeusAnimesProvider : MainAPI() {
         }
     }
 
+    private fun normalizeUrl(raw: String): String =
+        raw.replace("\\u0026", "&")
+            .replace("\\/", "/")
+            .replace("&amp;", "&")
+            .trim()
+
+    private suspend fun emitStreamsFromPayload(
+        payload: String,
+        playerOriginReferer: String,
+        callback: (ExtractorLink) -> Unit
+    ): Boolean {
+        var emitted = false
+        val videoplaybackRegex = Regex("""https?://[^\s"'<>\\]+googlevideo\.com/videoplayback[^\s"'<>\\]*""")
+        val bloggerRegex = Regex("""https?://[^\s"'<>\\]*blogger\.com/video\.g\?[^\s"'<>\\]*""")
+        val mediaRegex = Regex("""https?://[^\s"'<>\\]+\.(?:m3u8|mp4)[^\s"'<>\\]*""")
+
+        val directVideos = videoplaybackRegex.findAll(payload)
+            .map { normalizeUrl(it.value) }
+            .distinct()
+            .toList()
+
+        directVideos.forEachIndexed { idx, streamUrl ->
+            val label = if (directVideos.size > 1) "$name - Blogger #${idx + 1}" else "$name - Blogger"
+            callback.invoke(
+                newExtractorLink(
+                    source = this.name,
+                    name = label,
+                    url = streamUrl,
+                    type = ExtractorLinkType.VIDEO
+                ) {
+                    this.referer = "https://www.blogger.com/"
+                    this.headers = mapOf(
+                        "User-Agent" to defaultHeaders["User-Agent"]!!,
+                        "Referer" to "https://www.blogger.com/"
+                    )
+                    this.quality = Qualities.Unknown.value
+                }
+            )
+            emitted = true
+        }
+
+        if (emitted) return true
+
+        val bloggerUrls = bloggerRegex.findAll(payload)
+            .map { normalizeUrl(it.value) }
+            .distinct()
+            .toList()
+
+        for (bloggerUrl in bloggerUrls) {
+            try {
+                val bloggerBody = app.get(
+                    bloggerUrl,
+                    headers = defaultHeaders + mapOf("Referer" to playerOriginReferer)
+                ).text
+                val resolvedVideos = videoplaybackRegex.findAll(bloggerBody)
+                    .map { normalizeUrl(it.value) }
+                    .distinct()
+                    .toList()
+
+                resolvedVideos.forEachIndexed { idx, streamUrl ->
+                    val label = if (resolvedVideos.size > 1) "$name - Blogger #${idx + 1}" else "$name - Blogger"
+                    callback.invoke(
+                        newExtractorLink(
+                            source = this.name,
+                            name = label,
+                            url = streamUrl,
+                            type = ExtractorLinkType.VIDEO
+                        ) {
+                            this.referer = "https://www.blogger.com/"
+                            this.headers = mapOf(
+                                "User-Agent" to defaultHeaders["User-Agent"]!!,
+                                "Referer" to "https://www.blogger.com/"
+                            )
+                            this.quality = Qualities.Unknown.value
+                        }
+                    )
+                    emitted = true
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        if (emitted) return true
+
+        val mediaUrls = mediaRegex.findAll(payload)
+            .map { normalizeUrl(it.value) }
+            .distinct()
+            .toList()
+
+        mediaUrls.forEachIndexed { idx, mediaUrl ->
+            val label = if (mediaUrls.size > 1) "$name Player #${idx + 1}" else "$name Player"
+            callback.invoke(
+                newExtractorLink(
+                    source = this.name,
+                    name = label,
+                    url = mediaUrl,
+                    type = if (mediaUrl.contains(".m3u8", ignoreCase = true)) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+                ) {
+                    this.referer = playerOriginReferer
+                }
+            )
+            emitted = true
+        }
+
+        return emitted
+    }
+
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
@@ -110,24 +223,37 @@ class MeusAnimesProvider : MainAPI() {
                     found = true
                 }
 
-                // Suporte específico para o player serv01.meusdoramas.club/#/video/ID/S/E/
-                if (fixedSrc.contains("meusdoramas.club")) {
-                    val baseDomain = fixedSrc.substringBefore("/#")
-                    val iframeHtml = app.get(fixedSrc, referer = data).text
-                    val streamMatch = Regex("""["'](https?://[^"']+\.(?:m3u8|mp4)[^"']*)["']""").find(iframeHtml)
-                    val streamUrl = streamMatch?.groupValues?.get(1)
-                    if (!streamUrl.isNullOrBlank()) {
-                        callback.invoke(
-                            newExtractorLink(
-                                source = this.name,
-                                name = "${this.name} Player",
-                                url = streamUrl,
-                                type = if (streamUrl.contains(".m3u8")) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
-                            ) {
-                                this.referer = "$baseDomain/"
+                if (fixedSrc.contains("meusdoramas.club", ignoreCase = true)) {
+                    val baseDomain = fixedSrc.substringBefore("/#").substringBefore("/e/").trimEnd('/')
+                    val hashMatch = Regex("""#/video/([^/]+)/(\d+)/(\d+)""").find(fixedSrc)
+                    val paramAMatch = Regex("""[?&]a=([^&]+)""").find(fixedSrc)
+
+                    val mediaId = hashMatch?.groupValues?.get(1) ?: paramAMatch?.groupValues?.get(1)
+                    val seasonNum = hashMatch?.groupValues?.get(2) ?: "1"
+                    val episodeNum = hashMatch?.groupValues?.get(3) ?: "1"
+
+                    val playerHeaders = defaultHeaders + mapOf(
+                        "Referer" to "$baseDomain/",
+                        "Origin" to baseDomain
+                    )
+
+                    val candidateEndpoints = buildList {
+                        if (!mediaId.isNullOrBlank()) {
+                            add("$baseDomain/posts/get-video.php?episode_number=$episodeNum&season_number=$seasonNum&tmdb=$mediaId")
+                            add("$baseDomain/e/iframe.php?a=$mediaId/$seasonNum/$episodeNum/")
+                        }
+                        add(fixedSrc)
+                    }.distinct()
+
+                    for (endpoint in candidateEndpoints) {
+                        try {
+                            val responseText = app.get(endpoint, headers = playerHeaders).text
+                            if (emitStreamsFromPayload(responseText, "$baseDomain/", callback)) {
+                                found = true
+                                break
                             }
-                        )
-                        found = true
+                        } catch (_: Exception) {
+                        }
                     }
                 }
             }
