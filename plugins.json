@@ -81,10 +81,10 @@
         "name": "MeusAnimes"
     },
     {
-        "fileHash": "sha256-b7be97ebb860f05eda1b1287b05bc488c438c95f7ac3484be0f6b56092c69b8a",
+        "fileHash": "sha256-03b970b920840b411238ed312a8fdb57ae62479616aaff840df39c990bef6a78",
         "apiVersion": 1,
         "repositoryUrl": "https://github.com/asmodeusalucard66-prog/TestPlugins",
-        "fileSize": 13689,
+        "fileSize": 23056,
         "status": 1,
         "language": "pt-br",
         "authors": [
@@ -101,10 +101,10 @@
         "name": "SuperAnimes"
     },
     {
-        "fileHash": "sha256-a9dd047a6fe3b1584760d8ad67ed5a38de20af1042b291f286e34065bd774f74",
+        "fileHash": "sha256-9ca149855cf263590580de1f9589caff8738b743f402a89a654e4b546e73e2b6",
         "apiVersion": 1,
         "repositoryUrl": "https://github.com/asmodeusalucard66-prog/TestPlugins",
-        "fileSize": 14123,
+        "fileSize": 26037,
         "status": 1,
         "language": "pt-br",
         "authors": [
