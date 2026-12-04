@@ -233,86 +233,26 @@ class TokyvideoProvider : MainAPI() {
     ): Boolean {
         val document = app.get(data, headers = defaultHeaders).document
         val emitted = mutableSetOf<String>()
+        val visitedEmbeds = mutableSetOf<String>()
         var found = false
 
-        val iframeUrls = mutableListOf<String>()
+        val candidateEmbeds = mutableListOf<String>()
+
         document.select("#dooplay_player_content iframe, div.pframe iframe, iframe[src]").forEach { iframe ->
             val src = fixUrlNull(iframe.attr("src")) ?: return@forEach
             if (!isBlocked(src)) {
-                iframeUrls.add(src)
+                candidateEmbeds.add(src)
+                val decodedParam = Regex("""[?&](?:video_url|url|src)=([^&"'<>\s]+)""", RegexOption.IGNORE_CASE)
+                    .find(src)?.groupValues?.getOrNull(1)
+                    ?.let { decodeMaybeBase64OrUrl(it) }
+                    ?.let { fixUrlNull(it) }
+                if (!decodedParam.isNullOrBlank() && !isBlocked(decodedParam)) {
+                    candidateEmbeds.add(decodedParam)
+                }
             }
         }
 
-        if (iframeUrls.isEmpty()) {
+        if (candidateEmbeds.isEmpty()) {
             val postId = document.selectFirst("#player-option-1")?.attr("data-post")
             val nume = document.selectFirst("#player-option-1")?.attr("data-nume") ?: "1"
-            val type = document.selectFirst("#player-option-1")?.attr("data-type") ?: "tv"
-            if (!postId.isNullOrBlank()) {
-                val ajaxResp = app.post(
-                    "$mainUrl/wp-admin/admin-ajax.php",
-                    data = mapOf(
-                        "action" to "doo_player_ajax",
-                        "post" to postId,
-                        "nume" to nume,
-                        "type" to type
-                    ),
-                    headers = defaultHeaders
-                ).text
-                Regex("""https?://[^"'\s\\]+""").findAll(ajaxResp).forEach { match ->
-                    val candidate = match.value.replace("\\/", "/")
-                    if (!isBlocked(candidate)) iframeUrls.add(candidate)
-                }
-            }
-        }
-
-        iframeUrls.distinct().forEachIndexed { idx, embedUrl ->
-            if (inspectTextForStreams(embedUrl, data, "$name Embed ${idx + 1}", emitted, callback)) {
-                found = true
-            }
-
-            try {
-                val embedResp = app.get(embedUrl, headers = defaultHeaders + mapOf("Referer" to data))
-                val embedHtml = embedResp.text
-                if (inspectTextForStreams(embedHtml, embedUrl, "$name Player ${idx + 1}", emitted, callback)) {
-                    found = true
-                }
-
-                val nestedIframes = Regex("""<iframe[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-                    .findAll(embedHtml)
-                    .mapNotNull { fixUrlNull(it.groupValues[1]) }
-                    .filterNot { isBlocked(it) }
-                    .distinct()
-                    .toList()
-
-                nestedIframes.forEach { nestedUrl ->
-                    if (inspectTextForStreams(nestedUrl, embedUrl, "$name Stream ${idx + 1}", emitted, callback)) {
-                        found = true
-                    }
-                    try {
-                        val nestedHtml = app.get(nestedUrl, headers = defaultHeaders + mapOf("Referer" to embedUrl)).text
-                        if (inspectTextForStreams(nestedHtml, nestedUrl, "$name Stream ${idx + 1}", emitted, callback)) {
-                            found = true
-                        }
-                    } catch (_: Exception) {
-                    }
-                    try {
-                        if (loadExtractor(nestedUrl, embedUrl, subtitleCallback, callback)) {
-                            found = true
-                        }
-                    } catch (_: Exception) {
-                    }
-                }
-
-                try {
-                    if (loadExtractor(embedUrl, data, subtitleCallback, callback)) {
-                        found = true
-                    }
-                } catch (_: Exception) {
-                }
-            } catch (_: Exception) {
-            }
-        }
-
-        return found
-    }
-}
+            val type = document.selectFirst("#player-
