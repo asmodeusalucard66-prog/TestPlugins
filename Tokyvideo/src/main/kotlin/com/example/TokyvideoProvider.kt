@@ -1,7 +1,9 @@
 package com.example
 
+import android.util.Base64
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
+import java.net.URLDecoder
 import org.jsoup.nodes.Element
 
 class TokyvideoProvider : MainAPI() {
@@ -15,6 +17,34 @@ class TokyvideoProvider : MainAPI() {
     private val defaultHeaders = mapOf(
         "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
         "Referer" to "$mainUrl/"
+    )
+
+    private val blockedHosts = listOf(
+        "iframeonline.com",
+        "mypopads.com",
+        "developersone.com.br",
+        "21wiz.com",
+        "ads-us.",
+        "1winsa.com",
+        "cat-bolt.com",
+        "adstag",
+        "adokutrtb.com",
+        "agenteimmobiliare.info",
+        "ufouxbwn.com",
+        "adseedtech.com",
+        "bidster.net",
+        "tynt.com",
+        "dtscout.com",
+        "dtscdn.com",
+        "whos.amung.us",
+        "waust.at",
+        "onaudience.com",
+        "mrktmtrs.net",
+        "crwdcntrl.net",
+        "googlesyndication.com",
+        "doubleclick.net",
+        "chatbro.com",
+        "cloudflareinsights.com"
     )
 
     override val mainPage = mainPageOf(
@@ -106,6 +136,95 @@ class TokyvideoProvider : MainAPI() {
         }
     }
 
+    private fun isBlocked(url: String): Boolean =
+        blockedHosts.any { host -> url.contains(host, ignoreCase = true) }
+
+    private fun decodeMaybeBase64OrUrl(raw: String): String {
+        val urlDecoded = try {
+            URLDecoder.decode(raw, "UTF-8").trim()
+        } catch (_: Exception) {
+            raw.trim()
+        }
+        if (urlDecoded.startsWith("http")) return urlDecoded
+
+        val cleanedB64 = urlDecoded.replace('-', '+').replace('_', '/')
+        val padded = cleanedB64 + "=".repeat((4 - cleanedB64.length % 4) % 4)
+        return try {
+            val decodedBytes = Base64.decode(padded, Base64.DEFAULT)
+            String(decodedBytes, Charsets.UTF_8).trim()
+        } catch (_: Exception) {
+            urlDecoded
+        }
+    }
+
+    private suspend fun emitIfPlayable(
+        rawUrl: String,
+        refererUrl: String,
+        label: String,
+        emitted: MutableSet<String>,
+        callback: (ExtractorLink) -> Unit
+    ): Boolean {
+        val clean = rawUrl
+            .replace("\\/", "/")
+            .replace("&amp;", "&")
+            .trim()
+        if (clean.isBlank() || !clean.startsWith("http") || isBlocked(clean) || !emitted.add(clean)) {
+            return false
+        }
+
+        val isDirectStream = clean.contains("googlevideo.com/videoplayback", ignoreCase = true) ||
+            clean.contains(".m3u8", ignoreCase = true) ||
+            Regex("""\.mp4($|[?&])""", RegexOption.IGNORE_CASE).containsMatchIn(clean)
+
+        if (!isDirectStream) return false
+
+        val linkType = if (clean.contains(".m3u8", ignoreCase = true)) {
+            ExtractorLinkType.M3U8
+        } else {
+            ExtractorLinkType.VIDEO
+        }
+
+        callback.invoke(
+            newExtractorLink(
+                source = this.name,
+                name = label,
+                url = clean,
+                type = linkType
+            ) {
+                this.referer = refererUrl
+            }
+        )
+        return true
+    }
+
+    private suspend fun inspectTextForStreams(
+        text: String,
+        refererUrl: String,
+        labelPrefix: String,
+        emitted: MutableSet<String>,
+        callback: (ExtractorLink) -> Unit
+    ): Boolean {
+        var foundAny = false
+        val paramRegex = Regex("""(?:video_url|url|file|src)=["']?([^&"'<>\s]+)""", RegexOption.IGNORE_CASE)
+        paramRegex.findAll(text).forEach { match ->
+            val decoded = decodeMaybeBase64OrUrl(match.groupValues[1])
+            if (emitIfPlayable(decoded, refererUrl, labelPrefix, emitted, callback)) {
+                foundAny = true
+            }
+        }
+
+        val directRegex = Regex(
+            """https?://[^\s"'<>\\]+(?:googlevideo\.com/videoplayback[^\s"'<>\\]*|[^\s"'<>\\]*\.(?:mp4|m3u8)[^\s"'<>\\]*)""",
+            RegexOption.IGNORE_CASE
+        )
+        directRegex.findAll(text).forEach { match ->
+            if (emitIfPlayable(match.value, refererUrl, labelPrefix, emitted, callback)) {
+                foundAny = true
+            }
+        }
+        return foundAny
+    }
+
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
@@ -113,16 +232,18 @@ class TokyvideoProvider : MainAPI() {
         callback: (ExtractorLink) -> Unit
     ): Boolean {
         val document = app.get(data, headers = defaultHeaders).document
+        val emitted = mutableSetOf<String>()
         var found = false
 
-        document.select("#dooplay_player_content iframe, div.pframe iframe").forEach { iframe ->
+        val iframeUrls = mutableListOf<String>()
+        document.select("#dooplay_player_content iframe, div.pframe iframe, iframe[src]").forEach { iframe ->
             val src = fixUrlNull(iframe.attr("src")) ?: return@forEach
-            if (loadExtractor(src, data, subtitleCallback, callback)) {
-                found = true
+            if (!isBlocked(src)) {
+                iframeUrls.add(src)
             }
         }
 
-        if (!found) {
+        if (iframeUrls.isEmpty()) {
             val postId = document.selectFirst("#player-option-1")?.attr("data-post")
             val nume = document.selectFirst("#player-option-1")?.attr("data-nume") ?: "1"
             val type = document.selectFirst("#player-option-1")?.attr("data-type") ?: "tv"
@@ -137,10 +258,58 @@ class TokyvideoProvider : MainAPI() {
                     ),
                     headers = defaultHeaders
                 ).text
-                val embedUrl = Regex("""https?://[^"'\s\\]+""").find(ajaxResp)?.value?.replace("\\/", "/")
-                if (!embedUrl.isNullOrBlank() && loadExtractor(embedUrl, data, subtitleCallback, callback)) {
+                Regex("""https?://[^"'\s\\]+""").findAll(ajaxResp).forEach { match ->
+                    val candidate = match.value.replace("\\/", "/")
+                    if (!isBlocked(candidate)) iframeUrls.add(candidate)
+                }
+            }
+        }
+
+        iframeUrls.distinct().forEachIndexed { idx, embedUrl ->
+            if (inspectTextForStreams(embedUrl, data, "$name Embed ${idx + 1}", emitted, callback)) {
+                found = true
+            }
+
+            try {
+                val embedResp = app.get(embedUrl, headers = defaultHeaders + mapOf("Referer" to data))
+                val embedHtml = embedResp.text
+                if (inspectTextForStreams(embedHtml, embedUrl, "$name Player ${idx + 1}", emitted, callback)) {
                     found = true
                 }
+
+                val nestedIframes = Regex("""<iframe[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+                    .findAll(embedHtml)
+                    .mapNotNull { fixUrlNull(it.groupValues[1]) }
+                    .filterNot { isBlocked(it) }
+                    .distinct()
+                    .toList()
+
+                nestedIframes.forEach { nestedUrl ->
+                    if (inspectTextForStreams(nestedUrl, embedUrl, "$name Stream ${idx + 1}", emitted, callback)) {
+                        found = true
+                    }
+                    try {
+                        val nestedHtml = app.get(nestedUrl, headers = defaultHeaders + mapOf("Referer" to embedUrl)).text
+                        if (inspectTextForStreams(nestedHtml, nestedUrl, "$name Stream ${idx + 1}", emitted, callback)) {
+                            found = true
+                        }
+                    } catch (_: Exception) {
+                    }
+                    try {
+                        if (loadExtractor(nestedUrl, embedUrl, subtitleCallback, callback)) {
+                            found = true
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+
+                try {
+                    if (loadExtractor(embedUrl, data, subtitleCallback, callback)) {
+                        found = true
+                    }
+                } catch (_: Exception) {
+                }
+            } catch (_: Exception) {
             }
         }
 
