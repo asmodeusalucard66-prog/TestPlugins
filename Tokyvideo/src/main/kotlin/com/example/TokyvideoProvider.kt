@@ -4,6 +4,7 @@ import android.util.Base64
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
 import java.net.URLDecoder
+import java.security.MessageDigest
 import org.jsoup.nodes.Element
 
 class TokyvideoProvider : MainAPI() {
@@ -14,10 +15,22 @@ class TokyvideoProvider : MainAPI() {
     override val hasDownloadSupport = true
     override val supportedTypes = setOf(TvType.Anime, TvType.AnimeMovie)
 
+    private val mobileUserAgent =
+        "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0.0.0 Mobile Safari/537.36"
+
     private val defaultHeaders = mapOf(
-        "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        "User-Agent" to mobileUserAgent,
         "Referer" to "$mainUrl/"
     )
+
+    private val itagQualityMap = mapOf(
+        37 to Qualities.P1080.value,
+        22 to Qualities.P720.value,
+        59 to Qualities.P480.value,
+        18 to Qualities.P360.value
+    )
+
+    private val qualityOrder = listOf(37, 22, 59, 18)
 
     private val blockedHosts = listOf(
         "iframeonline.com",
@@ -139,6 +152,29 @@ class TokyvideoProvider : MainAPI() {
     private fun isBlocked(url: String): Boolean =
         blockedHosts.any { host -> url.contains(host, ignoreCase = true) }
 
+    private fun decodeUnicodeEscapes(text: String): String {
+        return Regex("""\\u([0-9a-fA-F]{4})""").replace(text) { match ->
+            try {
+                match.groupValues[1].toInt(16).toChar().toString()
+            } catch (_: Exception) {
+                ""
+            }
+        }
+    }
+
+    private fun cleanEscapedUrl(raw: String): String {
+        var decoded = decodeUnicodeEscapes(raw)
+        decoded = decoded
+            .replace("\\/", "/")
+            .replace("\\\\", "\\")
+            .replace("\\=", "=")
+            .replace("\\&", "&")
+            .replace("&amp;", "&")
+            .trim()
+        if (decoded.endsWith("\\")) decoded = decoded.dropLast(1)
+        return decoded.trim('"')
+    }
+
     private fun decodeMaybeBase64OrUrl(raw: String): String {
         val urlDecoded = try {
             URLDecoder.decode(raw, "UTF-8").trim()
@@ -162,12 +198,11 @@ class TokyvideoProvider : MainAPI() {
         refererUrl: String,
         label: String,
         emitted: MutableSet<String>,
-        callback: (ExtractorLink) -> Unit
+        callback: (ExtractorLink) -> Unit,
+        qualityOverride: Int? = null,
+        customHeaders: Map<String, String>? = null
     ): Boolean {
-        val clean = rawUrl
-            .replace("\\/", "/")
-            .replace("&amp;", "&")
-            .trim()
+        val clean = cleanEscapedUrl(rawUrl)
         if (clean.isBlank() || !clean.startsWith("http") || isBlocked(clean) || !emitted.add(clean)) {
             return false
         }
@@ -184,6 +219,9 @@ class TokyvideoProvider : MainAPI() {
             ExtractorLinkType.VIDEO
         }
 
+        val headersToUse = customHeaders ?: (defaultHeaders + mapOf("Referer" to refererUrl))
+        val effectiveReferer = headersToUse["Referer"] ?: refererUrl
+
         callback.invoke(
             newExtractorLink(
                 source = this.name,
@@ -191,7 +229,11 @@ class TokyvideoProvider : MainAPI() {
                 url = clean,
                 type = linkType
             ) {
-                this.referer = refererUrl
+                this.referer = effectiveReferer
+                this.headers = headersToUse
+                if (qualityOverride != null) {
+                    this.quality = qualityOverride
+                }
             }
         )
         return true
@@ -225,6 +267,156 @@ class TokyvideoProvider : MainAPI() {
         return foundAny
     }
 
+    private fun extractTokenFromBloggerUrl(url: String): String? {
+        return Regex("""token=([a-zA-Z0-9_\-]+)""").find(url)?.groupValues?.get(1)
+    }
+
+    private fun extractVideoId(url: String): String {
+        return Regex("""id=([a-f0-9]+)""").find(url)?.groupValues?.get(1) ?: "picasacid"
+    }
+
+    private fun extractItagFromUrl(url: String): Int {
+        val patterns = listOf(
+            Regex("""itag[=?&](\d+)"""),
+            Regex("""itag%3D(\d+)"""),
+            Regex("""itag\\u003d(\d+)""")
+        )
+        for (pattern in patterns) {
+            pattern.find(url)?.let { return it.groupValues[1].toIntOrNull() ?: 18 }
+        }
+        return when {
+            "itag=37" in url -> 37
+            "itag=22" in url -> 22
+            "itag=59" in url -> 59
+            "itag=18" in url -> 18
+            else -> 18
+        }
+    }
+
+    private fun extractGoogleJson(response: String): String {
+        return try {
+            val cleaned = response.replace(Regex("""^\)\]\}'\s*\n?"""), "")
+            val match = Regex("""\[\s*\[\s*"wrb\.fr"\s*,\s*"[^"]*"\s*,\s*"(.+?)"\s*\]""", RegexOption.DOT_MATCHES_ALL)
+                .find(cleaned)
+            if (match != null) {
+                cleanEscapedUrl(match.groupValues[1])
+            } else {
+                cleaned
+            }
+        } catch (_: Exception) {
+            response
+        }
+    }
+
+    private fun generateCpn(token: String, videoId: String, timestamp: Long): String {
+        return try {
+            val seed = "boq_bloggeruiserver_20260223.02_p0$videoId$timestamp$token"
+            val digest = MessageDigest.getInstance("SHA-256").digest(seed.toByteArray())
+            Base64.encodeToString(digest, Base64.NO_WRAP)
+                .replace("+", "")
+                .replace("/", "")
+                .replace("=", "")
+                .take(16)
+        } catch (_: Exception) {
+            "CloudStreamCpn12"
+        }
+    }
+
+    private suspend fun extractFromBloggerEmbed(
+        bloggerUrl: String,
+        labelPrefix: String,
+        emitted: MutableSet<String>,
+        callback: (ExtractorLink) -> Unit
+    ): Boolean {
+        val token = extractTokenFromBloggerUrl(bloggerUrl) ?: return false
+        return try {
+            val reqid = (10000..99999).random()
+            val fSid = "-7535563745894756252"
+            val bl = "boq_bloggeruiserver_20260223.02_p0"
+            val apiUrl =
+                "https://www.blogger.com/_/BloggerVideoPlayerUi/data/batchexecute?rpcids=WcwnYd&source-path=%2Fvideo.g&f.sid=$fSid&bl=$bl&hl=pt-BR&_reqid=$reqid&rt=c"
+            val headers = mapOf(
+                "authority" to "www.blogger.com",
+                "accept" to "*/*",
+                "content-type" to "application/x-www-form-urlencoded;charset=UTF-8",
+                "origin" to "https://www.blogger.com",
+                "referer" to "https://www.blogger.com/",
+                "user-agent" to mobileUserAgent,
+                "sec-ch-ua-mobile" to "?1",
+                "sec-ch-ua-platform" to "\"Android\""
+            )
+            val body = mapOf(
+                "f.req" to "%5B%5B%5B%22WcwnYd%22%2C%22%5B%5C%22$token%5C%22%2C%5C%22%5C%22%2C0%5D%22%2Cnull%2C%22generic%22%5D%5D%5D"
+            )
+            val respText = app.post(url = apiUrl, headers = headers, data = body).text
+            val jsonData = extractGoogleJson(respText)
+
+            val foundUrls = mutableListOf<Pair<String, Int>>()
+            Regex("""\"((?:https?:\\/\\/)?[^"]+?googlevideo[^"]+?)\",\[(\d+)\]""")
+                .findAll(jsonData)
+                .forEach { m ->
+                    foundUrls.add(cleanEscapedUrl(m.groupValues[1]) to (m.groupValues[2].toIntOrNull() ?: 18))
+                }
+
+            if (foundUrls.isEmpty()) {
+                Regex("""https?:\\?/\\?/[^"'\s\\]+?googlevideo[^"'\s\\]+""")
+                    .findAll(jsonData)
+                    .forEach { m ->
+                        val u = cleanEscapedUrl(m.value)
+                        val full = if (u.startsWith("http")) u else "https://$u"
+                        foundUrls.add(full to extractItagFromUrl(full))
+                    }
+            }
+
+            val orderedStreams = foundUrls
+                .distinctBy { it.second }
+                .sortedBy { pair ->
+                    val idx = qualityOrder.indexOf(pair.second)
+                    if (idx == -1) Int.MAX_VALUE else idx
+                }
+
+            var anyEmitted = false
+            val ts = System.currentTimeMillis()
+            val playerHeaders = mapOf(
+                "Referer" to "https://youtube.googleapis.com/",
+                "User-Agent" to mobileUserAgent,
+                "Accept" to "*/*",
+                "Accept-Language" to "pt-BR",
+                "Range" to "bytes=0-"
+            )
+
+            orderedStreams.forEach { (baseUrl, itag) ->
+                val videoId = extractVideoId(baseUrl)
+                val cpn = generateCpn(token, videoId, ts)
+                val sep = if (baseUrl.contains("?")) "&" else "?"
+                val finalUrl = "$baseUrl${sep}cpn=$cpn&c=WEB_EMBEDDED_PLAYER&cver=1.20260224.08.00"
+                val q = itagQualityMap[itag] ?: Qualities.P480.value
+                val qLabel = when (q) {
+                    Qualities.P1080.value -> "FHD"
+                    Qualities.P720.value -> "HD"
+                    Qualities.P480.value -> "SD"
+                    Qualities.P360.value -> "360p"
+                    else -> "${q}p"
+                }
+                if (emitIfPlayable(
+                        rawUrl = finalUrl,
+                        refererUrl = "https://youtube.googleapis.com/",
+                        label = "$labelPrefix ($qLabel)",
+                        emitted = emitted,
+                        callback = callback,
+                        qualityOverride = q,
+                        customHeaders = playerHeaders
+                    )
+                ) {
+                    anyEmitted = true
+                }
+            }
+            anyEmitted
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
@@ -252,24 +444,30 @@ class TokyvideoProvider : MainAPI() {
             }
         }
 
-        if (candidateEmbeds.isEmpty()) {
-            val postId = document.selectFirst("#player-option-1")?.attr("data-post")
-            val nume = document.selectFirst("#player-option-1")?.attr("data-nume") ?: "1"
-            val type = document.selectFirst("#player-option-1")?.attr("data-type") ?: "tv"
-            if (!postId.isNullOrBlank()) {
-                val ajaxResp = app.post(
-                    "$mainUrl/wp-admin/admin-ajax.php",
-                    data = mapOf(
-                        "action" to "doo_player_ajax",
-                        "post" to postId,
-                        "nume" to nume,
-                        "type" to type
-                    ),
-                    headers = defaultHeaders + mapOf("Referer" to data)
-                ).text
-                Regex("""https?://[^"'\s\\]+""").findAll(ajaxResp).forEach { match ->
-                    val candidate = match.value.replace("\\/", "/")
-                    if (!isBlocked(candidate)) candidateEmbeds.add(candidate)
+        val playerOptions = document.select("[id^=player-option-]")
+        if (playerOptions.isNotEmpty()) {
+            playerOptions.forEach { opt ->
+                val postId = opt.attr("data-post")
+                val nume = opt.attr("data-nume").ifBlank { "1" }
+                val type = opt.attr("data-type").ifBlank { "tv" }
+                if (!postId.isNullOrBlank()) {
+                    try {
+                        val ajaxResp = app.post(
+                            "$mainUrl/wp-admin/admin-ajax.php",
+                            data = mapOf(
+                                "action" to "doo_player_ajax",
+                                "post" to postId,
+                                "nume" to nume,
+                                "type" to type
+                            ),
+                            headers = defaultHeaders + mapOf("Referer" to data)
+                        ).text
+                        Regex("""https?://[^"'\s\\]+""").findAll(ajaxResp).forEach { match ->
+                            val candidate = cleanEscapedUrl(match.value)
+                            if (!isBlocked(candidate)) candidateEmbeds.add(candidate)
+                        }
+                    } catch (_: Exception) {
+                    }
                 }
             }
         }
@@ -283,6 +481,12 @@ class TokyvideoProvider : MainAPI() {
             idx++
             val label = "$name Player $idx"
 
+            if (embedUrl.contains("blogger.com/video.g", ignoreCase = true)) {
+                if (extractFromBloggerEmbed(embedUrl, label, emitted, callback)) {
+                    found = true
+                }
+            }
+
             if (inspectTextForStreams(embedUrl, refUrl, label, emitted, callback)) {
                 found = true
             }
@@ -292,6 +496,15 @@ class TokyvideoProvider : MainAPI() {
                 if (inspectTextForStreams(embedHtml, embedUrl, label, emitted, callback)) {
                     found = true
                 }
+
+                Regex("""https?://[^"'\s<>\\]*blogger\.com/video\.g[^"'\s<>\\]*""", RegexOption.IGNORE_CASE)
+                    .findAll(embedHtml)
+                    .forEach { m ->
+                        val bUrl = cleanEscapedUrl(m.value)
+                        if (extractFromBloggerEmbed(bUrl, label, emitted, callback)) {
+                            found = true
+                        }
+                    }
 
                 Regex("""[?&](?:video_url|url|src)=([^&"'<>\s]+)""", RegexOption.IGNORE_CASE)
                     .findAll(embedHtml)
