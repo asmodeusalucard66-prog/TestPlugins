@@ -2,10 +2,16 @@ package com.example
 
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
+import java.net.URLDecoder
 import org.jsoup.nodes.Element
 
 class SuperAnimesProvider : MainAPI() {
-    override var mainUrl = "https://anitube22.vip"
+    private val knownDomains = listOf(
+        "https://www.gashita.info",
+        "https://anitube22.vip"
+    )
+
+    override var mainUrl = "https://www.gashita.info"
     override var name = "Anitube"
     override val hasMainPage = true
     override var lang = "pt-br"
@@ -17,6 +23,23 @@ class SuperAnimesProvider : MainAPI() {
         "Referer" to "$mainUrl/"
     )
 
+    private fun headersFor(refererUrl: String = "$mainUrl/"): Map<String, String> =
+        defaultHeaders + mapOf("Referer" to refererUrl)
+
+    private suspend fun getActiveBaseUrl(): String {
+        for (domain in knownDomains) {
+            try {
+                val res = app.get(domain, headers = headersFor("$domain/"), timeout = 10)
+                if (res.isSuccessful) {
+                    mainUrl = domain
+                    return domain
+                }
+            } catch (_: Exception) {
+            }
+        }
+        return mainUrl
+    }
+
     override val mainPage = mainPageOf(
         "$mainUrl/" to "Últimos Episódios",
         "$mainUrl/anime/page/" to "Animes Legendados",
@@ -26,8 +49,10 @@ class SuperAnimesProvider : MainAPI() {
     )
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
-        val targetUrl = if (request.data == "$mainUrl/") request.data else "${request.data}$page"
-        val document = app.get(targetUrl, headers = defaultHeaders).document
+        val baseUrl = getActiveBaseUrl()
+        val rawUrl = request.data.replace(Regex("^https?://[^/]+"), baseUrl)
+        val targetUrl = if (rawUrl == "$baseUrl/") rawUrl else "$rawUrl$page"
+        val document = app.get(targetUrl, headers = headersFor("$baseUrl/")).document
         val home = document.select("div.epi_loop_item, div.ani_loop_item, div.animepag_episodios_item, article").mapNotNull {
             it.toSearchResult()
         }.distinctBy { it.url }
@@ -57,8 +82,9 @@ class SuperAnimesProvider : MainAPI() {
     }
 
     override suspend fun search(query: String): List<SearchResponse> {
+        val baseUrl = getActiveBaseUrl()
         val encoded = query.trim().replace(" ", "+")
-        val document = app.get("$mainUrl/busca?s=$encoded", headers = defaultHeaders).document
+        val document = app.get("$baseUrl/busca?s=$encoded", headers = headersFor("$baseUrl/")).document
         return document.select("div.ani_loop_item, div.epi_loop_item, div.animepag_episodios_item, article, div.mContainer a[href*=/anime/]").mapNotNull { el ->
             if (el.tagName() == "a") {
                 val href = fixUrl(el.attr("href"))
@@ -73,14 +99,15 @@ class SuperAnimesProvider : MainAPI() {
     }
 
     override suspend fun load(url: String): LoadResponse {
-        var targetUrl = url
-        var document = app.get(targetUrl, headers = defaultHeaders).document
+        val baseUrl = getActiveBaseUrl()
+        var targetUrl = fixUrl(url)
+        var document = app.get(targetUrl, headers = headersFor("$baseUrl/")).document
 
         if (targetUrl.contains("/video/")) {
             val seriesHref = document.selectFirst("div.controles_ep a[href*=/anime/]")?.attr("href")
             if (!seriesHref.isNullOrBlank()) {
                 targetUrl = fixUrl(seriesHref)
-                document = app.get(targetUrl, headers = defaultHeaders).document
+                document = app.get(targetUrl, headers = headersFor("$baseUrl/")).document
             }
         }
 
@@ -127,40 +154,120 @@ class SuperAnimesProvider : MainAPI() {
         }
     }
 
+    private fun decodeParamUrl(raw: String): String =
+        try {
+            URLDecoder.decode(raw, "UTF-8").trim()
+        } catch (_: Exception) {
+            raw.trim()
+        }
+
+    private suspend fun emitStreamUrl(
+        rawUrl: String,
+        refererUrl: String,
+        label: String,
+        emittedUrls: MutableSet<String>,
+        callback: (ExtractorLink) -> Unit
+    ): Boolean {
+        val cleanUrl = rawUrl
+            .replace("\\/", "/")
+            .replace("&amp;", "&")
+            .trim()
+        if (cleanUrl.isBlank() || !cleanUrl.startsWith("http") || !emittedUrls.add(cleanUrl)) {
+            return false
+        }
+
+        val linkType = if (cleanUrl.contains(".m3u8", ignoreCase = true)) {
+            ExtractorLinkType.M3U8
+        } else {
+            ExtractorLinkType.VIDEO
+        }
+
+        callback.invoke(
+            newExtractorLink(
+                source = this.name,
+                name = label,
+                url = cleanUrl,
+                type = linkType
+            ) {
+                this.referer = refererUrl
+            }
+        )
+        return true
+    }
+
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val document = app.get(data, headers = defaultHeaders).document
-        val contentUrl = document.selectFirst("meta[itemprop=contentURL]")?.attr("content")
+        val baseUrl = getActiveBaseUrl()
+        val fixedData = fixUrl(data)
+        val response = app.get(fixedData, headers = headersFor("$baseUrl/"))
+        val document = response.document
+        val html = response.text
+        val emittedUrls = mutableSetOf<String>()
+        var found = false
+
+        val contentUrl = document.selectFirst("meta[itemprop=contentURL]")?.attr("content")?.trim()
         if (!contentUrl.isNullOrBlank()) {
-            val hdUrl = contentUrl.replace("/iphonec/", "/app-hd/")
-            if (hdUrl != contentUrl) {
-                callback.invoke(
-                    newExtractorLink(
-                        source = this.name,
-                        name = "${this.name} HD",
-                        url = hdUrl,
-                        type = ExtractorLinkType.VIDEO
-                    ) {
-                        this.referer = data
-                    }
-                )
+            val fixedContent = fixUrl(contentUrl)
+            if (emitStreamUrl(fixedContent, fixedData, "$name Principal", emittedUrls, callback)) {
+                found = true
             }
-            callback.invoke(
-                newExtractorLink(
-                    source = this.name,
-                    name = "${this.name} SD",
-                    url = contentUrl,
-                    type = ExtractorLinkType.VIDEO
-                ) {
-                    this.referer = data
+            for (pair in listOf("/iphoneb/" to "/app-hd/", "/iphonec/" to "/app-hd/", "/iphone/" to "/app-hd/")) {
+                if (fixedContent.contains(pair.first)) {
+                    val altUrl = fixedContent.replace(pair.first, pair.second)
+                    if (emitStreamUrl(altUrl, fixedData, "$name HD", emittedUrls, callback)) {
+                        found = true
+                    }
                 }
-            )
-            return true
+            }
         }
-        return false
+
+        val queryUrlRegex = Regex("""[?&](?:url|d)=([^&"'<>\s]+)""")
+        val mediaRegex = Regex("""https?://[^\s"'<>\\]+(?:r2\.cloudflarestorage\.com|merceriadajoanasd21\.online|mywallpaper-4k-image\.net|[^\s"'<>\\]+\.(?:mp4|m3u8))[^\s"'<>\\]*""", RegexOption.IGNORE_CASE)
+
+        val candidateSources = buildList {
+            add(html)
+            document.select("iframe[src], script[src]").forEach { el ->
+                val src = fixUrl(el.attr("src").trim())
+                if (src.isNotBlank()) {
+                    queryUrlRegex.findAll(src).forEach { match ->
+                        val decoded = decodeParamUrl(match.groupValues[1])
+                        if (decoded.startsWith("http")) add(decoded)
+                    }
+                    if (src.contains("gashita", ignoreCase = true) || src.contains("anitube", ignoreCase = true) || src.contains("anivideo", ignoreCase = true)) {
+                        try {
+                            add(app.get(src, headers = headersFor(fixedData)).text)
+                        } catch (_: Exception) {
+                        }
+                    } else if (el.tagName() == "iframe") {
+                        try {
+                            if (loadExtractor(src, fixedData, subtitleCallback, callback)) {
+                                found = true
+                            }
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            }
+        }
+
+        candidateSources.forEachIndexed { idx, sourceText ->
+            queryUrlRegex.findAll(sourceText).forEach { match ->
+                val decoded = decodeParamUrl(match.groupValues[1])
+                if (decoded.contains("http") && emitStreamUrl(decoded, fixedData, "$name Fonte ${idx + 1}", emittedUrls, callback)) {
+                    found = true
+                }
+            }
+            mediaRegex.findAll(sourceText).forEach { match ->
+                if (emitStreamUrl(match.value, fixedData, "$name Stream ${idx + 1}", emittedUrls, callback)) {
+                    found = true
+                }
+            }
+        }
+
+        return found
     }
 }
