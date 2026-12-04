@@ -101,10 +101,10 @@
         "name": "SuperAnimes"
     },
     {
-        "fileHash": "sha256-63e55473934eab5b3937876bdb3de49d80e9cdbcf935a49b4fb8c19c784840f1",
+        "fileHash": "sha256-917d09d7429cc4236f232b581a7ca98e865c7fd90dd1894f9661a16829daf019",
         "apiVersion": 1,
         "repositoryUrl": "https://github.com/asmodeusalucard66-prog/TestPlugins",
-        "fileSize": 22692,
+        "fileSize": 34817,
         "status": 1,
         "language": "pt-br",
         "authors": [
