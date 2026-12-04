@@ -57,7 +57,9 @@ class TokyvideoProvider : MainAPI() {
         "googlesyndication.com",
         "doubleclick.net",
         "chatbro.com",
-        "cloudflareinsights.com"
+        "cloudflareinsights.com",
+        "eyeota.net",
+        "onedir.xyz"
     )
 
     override val mainPage = mainPageOf(
@@ -175,22 +177,44 @@ class TokyvideoProvider : MainAPI() {
         return decoded.trim('"')
     }
 
-    private fun decodeMaybeBase64OrUrl(raw: String): String {
-        val urlDecoded = try {
-            URLDecoder.decode(raw, "UTF-8").trim()
-        } catch (_: Exception) {
-            raw.trim()
-        }
-        if (urlDecoded.startsWith("http")) return urlDecoded
+    /**
+     * Desembrulha camadas recursivas de URL-encode + Base64 (ex: myembed.biz/iframe.php?video_url=base64(base64(blogger)))
+     */
+    private fun unwrapNestedUrls(startUrl: String, maxDepth: Int = 5): List<String> {
+        val results = mutableListOf<String>()
+        var current = cleanEscapedUrl(startUrl)
+        repeat(maxDepth) {
+            if (current.isBlank()) return@repeat
+            results.add(current)
+            val paramValue = Regex("""[?&](?:video_url|url|src|v)=([^&"'<>\s]+)""", RegexOption.IGNORE_CASE)
+                .find(current)?.groupValues?.getOrNull(1) ?: return@repeat
 
-        val cleanedB64 = urlDecoded.replace('-', '+').replace('_', '/')
-        val padded = cleanedB64 + "=".repeat((4 - cleanedB64.length % 4) % 4)
-        return try {
-            val decodedBytes = Base64.decode(padded, Base64.DEFAULT)
-            String(decodedBytes, Charsets.UTF_8).trim()
-        } catch (_: Exception) {
-            urlDecoded
+            val urlDecoded = try {
+                URLDecoder.decode(paramValue, "UTF-8").trim()
+            } catch (_: Exception) {
+                paramValue.trim()
+            }
+
+            val next = if (urlDecoded.startsWith("http", ignoreCase = true)) {
+                urlDecoded
+            } else {
+                try {
+                    val cleanedB64 = urlDecoded.replace('-', '+').replace('_', '/')
+                    val padded = cleanedB64 + "=".repeat((4 - cleanedB64.length % 4) % 4)
+                    String(Base64.decode(padded, Base64.DEFAULT), Charsets.UTF_8).trim()
+                } catch (_: Exception) {
+                    ""
+                }
+            }
+
+            val cleanedNext = cleanEscapedUrl(next)
+            if (cleanedNext.startsWith("http", ignoreCase = true) && cleanedNext != current) {
+                current = cleanedNext
+            } else {
+                return@repeat
+            }
         }
+        return results.distinct()
     }
 
     private suspend fun emitIfPlayable(
@@ -247,14 +271,6 @@ class TokyvideoProvider : MainAPI() {
         callback: (ExtractorLink) -> Unit
     ): Boolean {
         var foundAny = false
-        val paramRegex = Regex("""(?:video_url|url|file|src)=["']?([^&"'<>\s]+)""", RegexOption.IGNORE_CASE)
-        paramRegex.findAll(text).forEach { match ->
-            val decoded = decodeMaybeBase64OrUrl(match.groupValues[1])
-            if (emitIfPlayable(decoded, refererUrl, labelPrefix, emitted, callback)) {
-                foundAny = true
-            }
-        }
-
         val directRegex = Regex(
             """https?://[^\s"'<>\\]+(?:googlevideo\.com/videoplayback[^\s"'<>\\]*|[^\s"'<>\\]*\.(?:mp4|m3u8)[^\s"'<>\\]*)""",
             RegexOption.IGNORE_CASE
@@ -428,24 +444,22 @@ class TokyvideoProvider : MainAPI() {
         val visitedEmbeds = mutableSetOf<String>()
         var found = false
 
-        val candidateEmbeds = mutableListOf<String>()
+        val candidateEmbeds = mutableListOf<Pair<String, String>>()
 
+        // 1. Iframes já presentes no HTML (ex: #source-player-1 .pframe iframe -> myembed.biz/serie/...)
         document.select("#dooplay_player_content iframe, div.pframe iframe, iframe[src]").forEach { iframe ->
             val src = fixUrlNull(iframe.attr("src")) ?: return@forEach
             if (!isBlocked(src)) {
-                candidateEmbeds.add(src)
-                val decodedParam = Regex("""[?&](?:video_url|url|src)=([^&"'<>\s]+)""", RegexOption.IGNORE_CASE)
-                    .find(src)?.groupValues?.getOrNull(1)
-                    ?.let { decodeMaybeBase64OrUrl(it) }
-                    ?.let { fixUrlNull(it) }
-                if (!decodedParam.isNullOrBlank() && !isBlocked(decodedParam)) {
-                    candidateEmbeds.add(decodedParam)
+                unwrapNestedUrls(src).forEach { unwrapped ->
+                    if (!isBlocked(unwrapped)) candidateEmbeds.add(unwrapped to data)
                 }
             }
         }
 
+        // 2. Fallback AJAX apenas se a lista de players não tiver classe no_ajax
+        val isNoAjax = document.selectFirst("#playeroptionsul")?.hasClass("no_ajax") == true
         val playerOptions = document.select("[id^=player-option-]")
-        if (playerOptions.isNotEmpty()) {
+        if (!isNoAjax && playerOptions.isNotEmpty()) {
             playerOptions.forEach { opt ->
                 val postId = opt.attr("data-post")
                 val nume = opt.attr("data-nume").ifBlank { "1" }
@@ -464,7 +478,7 @@ class TokyvideoProvider : MainAPI() {
                         ).text
                         Regex("""https?://[^"'\s\\]+""").findAll(ajaxResp).forEach { match ->
                             val candidate = cleanEscapedUrl(match.value)
-                            if (!isBlocked(candidate)) candidateEmbeds.add(candidate)
+                            if (!isBlocked(candidate)) candidateEmbeds.add(candidate to data)
                         }
                     } catch (_: Exception) {
                     }
@@ -473,7 +487,7 @@ class TokyvideoProvider : MainAPI() {
         }
 
         var idx = 0
-        val queue = ArrayDeque(candidateEmbeds.distinct().map { it to data })
+        val queue = ArrayDeque(candidateEmbeds.distinctBy { it.first })
 
         while (queue.isNotEmpty()) {
             val (embedUrl, refUrl) = queue.removeFirst()
@@ -481,10 +495,12 @@ class TokyvideoProvider : MainAPI() {
             idx++
             val label = "$name Player $idx"
 
+            // Se já desembrulhou direto para blogger.com/video.g, resolve na hora sem precisar baixar o HTML
             if (embedUrl.contains("blogger.com/video.g", ignoreCase = true)) {
                 if (extractFromBloggerEmbed(embedUrl, label, emitted, callback)) {
                     found = true
                 }
+                continue
             }
 
             if (inspectTextForStreams(embedUrl, refUrl, label, emitted, callback)) {
@@ -492,12 +508,17 @@ class TokyvideoProvider : MainAPI() {
             }
 
             try {
-                val embedHtml = app.get(embedUrl, headers = defaultHeaders + mapOf("Referer" to refUrl)).text
+                val embedHtml = app.get(
+                    embedUrl,
+                    headers = defaultHeaders + mapOf("Referer" to refUrl)
+                ).text
+
                 if (inspectTextForStreams(embedHtml, embedUrl, label, emitted, callback)) {
                     found = true
                 }
 
-                Regex("""https?://[^"'\s<>\\]*blogger\.com/video\.g[^"'\s<>\\]*""", RegexOption.IGNORE_CASE)
+                // Procura links do Blogger diretamente no HTML (inclusive escapados em JS)
+                Regex("""https?:\\?/\\?/[^"'\s<>\\]*blogger\.com\\?/video\.g[^"'\s<>\\]*""", RegexOption.IGNORE_CASE)
                     .findAll(embedHtml)
                     .forEach { m ->
                         val bUrl = cleanEscapedUrl(m.value)
@@ -506,17 +527,36 @@ class TokyvideoProvider : MainAPI() {
                         }
                     }
 
-                Regex("""[?&](?:video_url|url|src)=([^&"'<>\s]+)""", RegexOption.IGNORE_CASE)
+                // Procura URLs com parâmetros video_url/url/src (ex: myembed.biz/iframe.php?video_url=...) e desembrulha todas as camadas Base64
+                Regex("""(?:https?:\\?/\\?/[^"'\s<>\\]+)?[?&](?:video_url|url|src)=([^&"'<>\s\\]+)""", RegexOption.IGNORE_CASE)
                     .findAll(embedHtml)
-                    .mapNotNull { fixUrlNull(decodeMaybeBase64OrUrl(it.groupValues[1])) }
-                    .filterNot { isBlocked(it) }
-                    .forEach { queue.addLast(it to embedUrl) }
+                    .forEach { m ->
+                        val rawMatch = cleanEscapedUrl(m.value)
+                        val resolved = if (rawMatch.startsWith("http", ignoreCase = true)) {
+                            rawMatch
+                        } else {
+                            val base = embedUrl.substringBefore("?").substringBeforeLast("/")
+                            "$base/${rawMatch.trimStart('/')}"
+                        }
+                        unwrapNestedUrls(resolved).forEach { unwrapped ->
+                            if (!isBlocked(unwrapped)) {
+                                queue.addLast(unwrapped to embedUrl)
+                            }
+                        }
+                    }
 
+                // Procura qualquer <iframe src="..."> dentro do myembed.biz
                 Regex("""<iframe[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
                     .findAll(embedHtml)
                     .mapNotNull { fixUrlNull(it.groupValues[1]) }
                     .filterNot { isBlocked(it) }
-                    .forEach { queue.addLast(it to embedUrl) }
+                    .forEach { iframeSrc ->
+                        unwrapNestedUrls(iframeSrc).forEach { unwrapped ->
+                            if (!isBlocked(unwrapped)) {
+                                queue.addLast(unwrapped to embedUrl)
+                            }
+                        }
+                    }
 
                 try {
                     if (loadExtractor(embedUrl, refUrl, subtitleCallback, callback)) {
