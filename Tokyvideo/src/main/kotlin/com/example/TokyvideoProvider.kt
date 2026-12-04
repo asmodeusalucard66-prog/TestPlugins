@@ -255,4 +255,66 @@ class TokyvideoProvider : MainAPI() {
         if (candidateEmbeds.isEmpty()) {
             val postId = document.selectFirst("#player-option-1")?.attr("data-post")
             val nume = document.selectFirst("#player-option-1")?.attr("data-nume") ?: "1"
-            val type = document.selectFirst("#player-
+            val type = document.selectFirst("#player-option-1")?.attr("data-type") ?: "tv"
+            if (!postId.isNullOrBlank()) {
+                val ajaxResp = app.post(
+                    "$mainUrl/wp-admin/admin-ajax.php",
+                    data = mapOf(
+                        "action" to "doo_player_ajax",
+                        "post" to postId,
+                        "nume" to nume,
+                        "type" to type
+                    ),
+                    headers = defaultHeaders + mapOf("Referer" to data)
+                ).text
+                Regex("""https?://[^"'\s\\]+""").findAll(ajaxResp).forEach { match ->
+                    val candidate = match.value.replace("\\/", "/")
+                    if (!isBlocked(candidate)) candidateEmbeds.add(candidate)
+                }
+            }
+        }
+
+        var idx = 0
+        val queue = ArrayDeque(candidateEmbeds.distinct().map { it to data })
+
+        while (queue.isNotEmpty()) {
+            val (embedUrl, refUrl) = queue.removeFirst()
+            if (!visitedEmbeds.add(embedUrl) || isBlocked(embedUrl)) continue
+            idx++
+            val label = "$name Player $idx"
+
+            if (inspectTextForStreams(embedUrl, refUrl, label, emitted, callback)) {
+                found = true
+            }
+
+            try {
+                val embedHtml = app.get(embedUrl, headers = defaultHeaders + mapOf("Referer" to refUrl)).text
+                if (inspectTextForStreams(embedHtml, embedUrl, label, emitted, callback)) {
+                    found = true
+                }
+
+                Regex("""[?&](?:video_url|url|src)=([^&"'<>\s]+)""", RegexOption.IGNORE_CASE)
+                    .findAll(embedHtml)
+                    .mapNotNull { fixUrlNull(decodeMaybeBase64OrUrl(it.groupValues[1])) }
+                    .filterNot { isBlocked(it) }
+                    .forEach { queue.addLast(it to embedUrl) }
+
+                Regex("""<iframe[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+                    .findAll(embedHtml)
+                    .mapNotNull { fixUrlNull(it.groupValues[1]) }
+                    .filterNot { isBlocked(it) }
+                    .forEach { queue.addLast(it to embedUrl) }
+
+                try {
+                    if (loadExtractor(embedUrl, refUrl, subtitleCallback, callback)) {
+                        found = true
+                    }
+                } catch (_: Exception) {
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        return found
+    }
+}
