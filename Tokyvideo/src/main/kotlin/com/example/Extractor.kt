@@ -436,8 +436,8 @@ class Extractor(
 
                 Regex("""<iframe[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
                     .findAll(html)
-                    .mapNotNull { fixUrlNull(it.groupValues[1]) }
-                    .filterNot { isBlocked(it) }
+                    .map { resolveRelativeUrl(it.groupValues[1], currentUrl) }
+                    .filter { it.isNotBlank() && !isBlocked(it) }
                     .forEach { iframeSrc ->
                         unwrapNestedUrls(iframeSrc).forEach { unwrapped ->
                             if (!isBlocked(unwrapped)) queue.addLast(unwrapped to currentUrl)
