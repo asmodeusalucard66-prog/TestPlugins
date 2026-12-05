@@ -113,7 +113,7 @@ class MeusAnimesProvider : MainAPI() {
         var emitted = false
         val videoplaybackRegex = Regex("""https?://[^\s"'<>\\]+googlevideo\.com/videoplayback[^\s"'<>\\]*""")
         val bloggerRegex = Regex("""https?://[^\s"'<>\\]*blogger\.com/video\.g\?[^\s"'<>\\]*""")
-        val mediaRegex = Regex("""https?://[^\s"'<>\\]+\.(?:m3u8|mp4)[^\s"'<>\\]*""")
+        val mediaRegex = Regex("""https?://[^\s"'<>\\]+\.(?:m3u8|mp4)(?:\?[^\s"'<>\\]*)?""", RegexOption.IGNORE_CASE)
 
         val directVideos = videoplaybackRegex.findAll(payload)
             .map { normalizeUrl(it.value) }
@@ -189,15 +189,20 @@ class MeusAnimesProvider : MainAPI() {
             .toList()
 
         mediaUrls.forEachIndexed { idx, mediaUrl ->
+            val isHls = mediaUrl.contains(".m3u8", ignoreCase = true)
             val label = if (mediaUrls.size > 1) "$name Player #${idx + 1}" else "$name Player"
             callback.invoke(
                 newExtractorLink(
                     source = this.name,
                     name = label,
                     url = mediaUrl,
-                    type = if (mediaUrl.contains(".m3u8", ignoreCase = true)) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+                    type = if (isHls) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
                 ) {
                     this.referer = playerOriginReferer
+                    this.headers = mapOf(
+                        "User-Agent" to defaultHeaders["User-Agent"]!!,
+                        "Referer" to playerOriginReferer
+                    )
                 }
             )
             emitted = true
@@ -219,30 +224,62 @@ class MeusAnimesProvider : MainAPI() {
         val seasonNum = hashMatch?.groupValues?.get(2) ?: "1"
         val episodeNum = hashMatch?.groupValues?.get(3) ?: "1"
 
-        val headers = defaultHeaders + mapOf(
-            "Referer" to "$baseDomain/",
-            "Origin" to baseDomain,
-            "Accept" to "application/json, text/plain, */*"
-        )
+        val domainsToTry = buildList {
+            if (baseDomain.isNotBlank()) add(baseDomain)
+            add("https://serv2.meusdoramas.club")
+            add("https://serv01.meusdoramas.club")
+        }.distinct()
 
-        val apiUrl = "$baseDomain/posts/get-video.php?episode_number=$episodeNum&season_number=$seasonNum&tmdb=$mediaId"
-        val apiBody = runCatching { app.get(apiUrl, headers = headers).text }.getOrNull().orEmpty()
+        val nextUrls = mutableListOf<String>()
 
-        val videoUrlMatch = Regex(""""videoUrl"\s*:\s*"([^"]+)"""").find(apiBody)
-        val nextUrl = videoUrlMatch?.groupValues?.get(1)?.let(::normalizeUrl)
+        for (domain in domainsToTry) {
+            val headers = defaultHeaders + mapOf(
+                "Referer" to "$domain/",
+                "Origin" to domain,
+                "Accept" to "application/json, text/plain, */*"
+            )
+            val apiUrl = "$domain/posts/get-video.php?episode_number=$episodeNum&season_number=$seasonNum&tmdb=$mediaId"
+            val apiBody = runCatching { app.get(apiUrl, headers = headers).text }.getOrNull().orEmpty()
+
+            if (apiBody.isNotBlank() && emitStreamsFromPayload(apiBody, "$domain/", callback)) {
+                return true
+            }
+
+            Regex(""""(?:videoUrl|url|file|src)"\s*:\s*"([^"]+)"""").findAll(apiBody).forEach { match ->
+                val foundUrl = normalizeUrl(match.groupValues[1])
+                if (foundUrl.isNotBlank()) nextUrls.add(foundUrl)
+            }
+
+            Regex("""https?://video\.meusdoramas\.club/embed/[^\s"'<>\\]+""", RegexOption.IGNORE_CASE)
+                .findAll(apiBody)
+                .forEach { match -> nextUrls.add(normalizeUrl(match.value)) }
+        }
 
         val candidates = buildList {
-            if (!nextUrl.isNullOrBlank()) add(nextUrl)
-            add("$baseDomain/e/iframe.php?a=$mediaId/$seasonNum/$episodeNum/")
+            addAll(nextUrls)
+            for (domain in domainsToTry) {
+                add("$domain/e/iframe.php?a=$mediaId/$seasonNum/$episodeNum/")
+            }
             add(iframeUrl)
         }.distinct()
 
         for (target in candidates) {
+            val targetOrigin = runCatching {
+                val uri = java.net.URI(target)
+                "${uri.scheme}://${uri.host}/"
+            }.getOrDefault("$baseDomain/")
+
             val body = runCatching {
-                app.get(target, headers = headers + mapOf("Referer" to pageReferer)).text
+                app.get(
+                    target,
+                    headers = defaultHeaders + mapOf(
+                        "Referer" to if (target.contains("video.meusdoramas.club")) "$baseDomain/" else pageReferer,
+                        "Origin" to targetOrigin.removeSuffix("/")
+                    )
+                ).text
             }.getOrNull() ?: continue
 
-            if (emitStreamsFromPayload(body, "$baseDomain/", callback)) {
+            if (emitStreamsFromPayload(body, targetOrigin, callback)) {
                 return true
             }
         }
@@ -260,4 +297,22 @@ class MeusAnimesProvider : MainAPI() {
 
         document.select("div.playex div.play-box-iframe iframe, div#playex iframe").forEach { iframe ->
             val rawSrc = iframe.attr("src").trim()
-            if (raw
+            if (rawSrc.isNotBlank()) {
+                val fixedSrc = fixUrl(rawSrc)
+                if (loadExtractor(fixedSrc, data, subtitleCallback, callback)) {
+                    found = true
+                }
+
+                if (fixedSrc.contains("meusdoramas.club", ignoreCase = true)) {
+                    if (resolveMeusDoramaPlayer(fixedSrc, data, callback)) {
+                        found = true
+                    }
+                }
+            }
+        }
+        return found
+    }
+}
+```[span_17](start_span)[span_17](end_span)[span_18](start_span)[span_18](end_span)[span_19](start_span)[span_19](end_span)[span_20](start_span)[span_20](end_span)[span_21](start_span)[span_21](end_span)[span_22](start_span)[span_22](end_span)[span_23](start_span)[span_23](end_span)
+
+Compila e testa diretamente no *CloudStream* com este ficheiro[span_24](start_span)[span_24](end_span). Se o *player* entregar o *link* dentro de *JavaScript* só no navegador sem aparecer no HTML estático do `/embed/`, aí sim diz-me o que aconteceu no teste para avaliarmos o próximo passo.
