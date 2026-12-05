@@ -105,6 +105,14 @@ class MeusAnimesProvider : MainAPI() {
             .replace("&amp;", "&")
             .trim()
 
+    private fun inferQuality(url: String): Int = when {
+        url.contains("1080p", ignoreCase = true) -> Qualities.P1080.value
+        url.contains("720p", ignoreCase = true) -> Qualities.P720.value
+        url.contains("480p", ignoreCase = true) -> Qualities.P480.value
+        url.contains("360p", ignoreCase = true) -> Qualities.P360.value
+        else -> Qualities.Unknown.value
+    }
+
     private suspend fun emitStreamsFromPayload(
         payload: String,
         playerOriginReferer: String,
@@ -113,6 +121,7 @@ class MeusAnimesProvider : MainAPI() {
         var emitted = false
         val videoplaybackRegex = Regex("""https?://[^\s"'<>\\]+googlevideo\.com/videoplayback[^\s"'<>\\]*""")
         val bloggerRegex = Regex("""https?://[^\s"'<>\\]*blogger\.com/video\.g\?[^\s"'<>\\]*""")
+        val remoteControlRegex = Regex("""https?://[^\s"'<>\\]+/remote_control\.php[^\s"'<>\\]*""", RegexOption.IGNORE_CASE)
         val mediaRegex = Regex("""https?://[^\s"'<>\\]+\.(?:m3u8|mp4)(?:\?[^\s"'<>\\]*)?""", RegexOption.IGNORE_CASE)
 
         val directVideos = videoplaybackRegex.findAll(payload)
@@ -183,6 +192,33 @@ class MeusAnimesProvider : MainAPI() {
 
         if (emitted) return true
 
+        val remoteControlUrls = remoteControlRegex.findAll(payload)
+            .map { normalizeUrl(it.value) }
+            .distinct()
+            .toList()
+
+        remoteControlUrls.forEachIndexed { idx, rcUrl ->
+            val label = if (remoteControlUrls.size > 1) "$name - FileVideo #${idx + 1}" else "$name - FileVideo"
+            callback.invoke(
+                newExtractorLink(
+                    source = this.name,
+                    name = label,
+                    url = rcUrl,
+                    type = ExtractorLinkType.VIDEO
+                ) {
+                    this.referer = playerOriginReferer
+                    this.headers = mapOf(
+                        "User-Agent" to defaultHeaders["User-Agent"]!!,
+                        "Referer" to playerOriginReferer
+                    )
+                    this.quality = inferQuality(rcUrl)
+                }
+            )
+            emitted = true
+        }
+
+        if (emitted) return true
+
         val mediaUrls = mediaRegex.findAll(payload)
             .map { normalizeUrl(it.value) }
             .distinct()
@@ -203,6 +239,7 @@ class MeusAnimesProvider : MainAPI() {
                         "User-Agent" to defaultHeaders["User-Agent"]!!,
                         "Referer" to playerOriginReferer
                     )
+                    this.quality = inferQuality(mediaUrl)
                 }
             )
             emitted = true
@@ -292,10 +329,16 @@ class MeusAnimesProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val document = app.get(data).document
+        val response = app.get(data)
+        val rawHtml = response.text
+        val document = response.document
         var found = false
 
-        document.select("div.playex div.play-box-iframe iframe, div#playex iframe").forEach { iframe ->
+        if (rawHtml.isNotBlank() && emitStreamsFromPayload(rawHtml, data, callback)) {
+            found = true
+        }
+
+        document.select("div.playex div.play-box-iframe iframe, div#playex iframe, iframe").forEach { iframe ->
             val rawSrc = iframe.attr("src").trim()
             if (rawSrc.isNotBlank()) {
                 val fixedSrc = fixUrl(rawSrc)
