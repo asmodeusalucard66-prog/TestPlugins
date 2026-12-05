@@ -206,6 +206,49 @@ class MeusAnimesProvider : MainAPI() {
         return emitted
     }
 
+    private suspend fun resolveMeusDoramaPlayer(
+        iframeUrl: String,
+        pageReferer: String,
+        callback: (ExtractorLink) -> Unit
+    ): Boolean {
+        val baseDomain = iframeUrl.substringBefore("/#").substringBefore("/e/").trimEnd('/')
+        val hashMatch = Regex("""#/video/([^/]+)/(\d+)/(\d+)""").find(iframeUrl)
+        val paramAMatch = Regex("""[?&]a=([^&]+)""").find(iframeUrl)
+
+        val mediaId = hashMatch?.groupValues?.get(1) ?: paramAMatch?.groupValues?.get(1) ?: return false
+        val seasonNum = hashMatch?.groupValues?.get(2) ?: "1"
+        val episodeNum = hashMatch?.groupValues?.get(3) ?: "1"
+
+        val headers = defaultHeaders + mapOf(
+            "Referer" to "$baseDomain/",
+            "Origin" to baseDomain,
+            "Accept" to "application/json, text/plain, */*"
+        )
+
+        val apiUrl = "$baseDomain/posts/get-video.php?episode_number=$episodeNum&season_number=$seasonNum&tmdb=$mediaId"
+        val apiBody = runCatching { app.get(apiUrl, headers = headers).text }.getOrNull().orEmpty()
+
+        val videoUrlMatch = Regex(""""videoUrl"\s*:\s*"([^"]+)"""").find(apiBody)
+        val nextUrl = videoUrlMatch?.groupValues?.get(1)?.let(::normalizeUrl)
+
+        val candidates = buildList {
+            if (!nextUrl.isNullOrBlank()) add(nextUrl)
+            add("$baseDomain/e/iframe.php?a=$mediaId/$seasonNum/$episodeNum/")
+            add(iframeUrl)
+        }.distinct()
+
+        for (target in candidates) {
+            val body = runCatching {
+                app.get(target, headers = headers + mapOf("Referer" to pageReferer)).text
+            }.getOrNull() ?: continue
+
+            if (emitStreamsFromPayload(body, "$baseDomain/", callback)) {
+                return true
+            }
+        }
+        return false
+    }
+
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
@@ -217,47 +260,4 @@ class MeusAnimesProvider : MainAPI() {
 
         document.select("div.playex div.play-box-iframe iframe, div#playex iframe").forEach { iframe ->
             val rawSrc = iframe.attr("src").trim()
-            if (rawSrc.isNotBlank()) {
-                val fixedSrc = fixUrl(rawSrc)
-                if (loadExtractor(fixedSrc, data, subtitleCallback, callback)) {
-                    found = true
-                }
-
-                if (fixedSrc.contains("meusdoramas.club", ignoreCase = true)) {
-                    val baseDomain = fixedSrc.substringBefore("/#").substringBefore("/e/").trimEnd('/')
-                    val hashMatch = Regex("""#/video/([^/]+)/(\d+)/(\d+)""").find(fixedSrc)
-                    val paramAMatch = Regex("""[?&]a=([^&]+)""").find(fixedSrc)
-
-                    val mediaId = hashMatch?.groupValues?.get(1) ?: paramAMatch?.groupValues?.get(1)
-                    val seasonNum = hashMatch?.groupValues?.get(2) ?: "1"
-                    val episodeNum = hashMatch?.groupValues?.get(3) ?: "1"
-
-                    val playerHeaders = defaultHeaders + mapOf(
-                        "Referer" to "$baseDomain/",
-                        "Origin" to baseDomain
-                    )
-
-                    val candidateEndpoints = buildList {
-                        if (!mediaId.isNullOrBlank()) {
-                            add("$baseDomain/posts/get-video.php?episode_number=$episodeNum&season_number=$seasonNum&tmdb=$mediaId")
-                            add("$baseDomain/e/iframe.php?a=$mediaId/$seasonNum/$episodeNum/")
-                        }
-                        add(fixedSrc)
-                    }.distinct()
-
-                    for (endpoint in candidateEndpoints) {
-                        try {
-                            val responseText = app.get(endpoint, headers = playerHeaders).text
-                            if (emitStreamsFromPayload(responseText, "$baseDomain/", callback)) {
-                                found = true
-                                break
-                            }
-                        } catch (_: Exception) {
-                        }
-                    }
-                }
-            }
-        }
-        return found
-    }
-}
+            if (raw
