@@ -313,6 +313,3 @@ class MeusAnimesProvider : MainAPI() {
         return found
     }
 }
-```[span_17](start_span)[span_17](end_span)[span_18](start_span)[span_18](end_span)[span_19](start_span)[span_19](end_span)[span_20](start_span)[span_20](end_span)[span_21](start_span)[span_21](end_span)[span_22](start_span)[span_22](end_span)[span_23](start_span)[span_23](end_span)
-
-Compila e testa diretamente no *CloudStream* com este ficheiro[span_24](start_span)[span_24](end_span). Se o *player* entregar o *link* dentro de *JavaScript* só no navegador sem aparecer no HTML estático do `/embed/`, aí sim diz-me o que aconteceu no teste para avaliarmos o próximo passo.
