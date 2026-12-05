@@ -13,9 +13,9 @@ class MeusAnimesProvider : MainAPI() {
     override val hasDownloadSupport = true
     override val supportedTypes = setOf(TvType.Anime, TvType.AnimeMovie)
 
-    private val defaultHeaders = mapOf(
-        "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-        "Accept" to "application/json, text/plain, */*;q=0.8",
+    private val baseHeaders = mapOf(
+        "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,application/json,*/*;q=0.8",
         "Accept-Language" to "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7"
     )
 
@@ -27,10 +27,8 @@ class MeusAnimesProvider : MainAPI() {
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         val url = if (page <= 1) request.data.removeSuffix("page/") else "${request.data}$page/"
-        val document = app.get(url).document
-        val home = document.select("div.items article.item").mapNotNull {
-            it.toSearchResult()
-        }
+        val document = app.get(url, headers = baseHeaders).document
+        val home = document.select("div.items article.item").mapNotNull { it.toSearchResult() }
         return newHomePageResponse(request.name, home)
     }
 
@@ -46,7 +44,7 @@ class MeusAnimesProvider : MainAPI() {
 
     override suspend fun search(query: String): List<SearchResponse> {
         val url = "$mainUrl/?s=${query.replace(" ", "+")}"
-        val document = app.get(url).document
+        val document = app.get(url, headers = baseHeaders).document
         return document.select("div.result-item article, div.items article.item").mapNotNull {
             val link = it.selectFirst("div.details div.title a, div.data h3 a, h3 a") ?: return@mapNotNull null
             val title = link.text().trim()
@@ -59,7 +57,7 @@ class MeusAnimesProvider : MainAPI() {
     }
 
     override suspend fun load(url: String): LoadResponse {
-        val document = app.get(url).document
+        val document = app.get(url, headers = baseHeaders).document
         val title = document.selectFirst("div.sheader div.data h1")?.text()
             ?.replace("Online", "", ignoreCase = true)
             ?.trim() ?: "Anime"
@@ -100,70 +98,44 @@ class MeusAnimesProvider : MainAPI() {
         }
     }
 
-    private fun normalizeUrl(raw: String): String =
-        raw.replace("\\u0026", "&")
-            .replace("\\/", "/")
+    private fun cleanUrl(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val normalized = raw
             .replace("&amp;", "&")
+            .replace("\\/", "/")
+            .replace("\\u0026", "&")
             .trim()
-
-    private fun resolveRelativeUrl(raw: String?, baseUrl: String): String? {
-        val clean = normalizeUrl(raw.orEmpty())
-        if (clean.isBlank()) return null
+            .trim('"', '\'')
+        if (normalized.isBlank()) return null
         return when {
-            clean.startsWith("http://", ignoreCase = true) ||
-                clean.startsWith("https://", ignoreCase = true) -> clean
-            clean.startsWith("//") -> "https:$clean"
-            clean.startsWith("/") -> "${baseUrl.trimEnd('/')}$clean"
-            else -> fixUrl(clean)
+            normalized.startsWith("http://", true) || normalized.startsWith("https://", true) -> normalized
+            normalized.startsWith("//") -> "https:$normalized"
+            normalized.startsWith("/") -> "${mainUrl.trimEnd('/')}$normalized"
+            else -> fixUrl(normalized)
         }
     }
 
-    private fun decodeBase64ParamIfPresent(url: String): String? {
-        val encodedParam = Regex("""[?&](?:url|token|link|src)=([^&]+)""", RegexOption.IGNORE_CASE)
-            .find(url)
-            ?.groupValues
-            ?.get(1)
-            ?: if ("url=" in url) url.substringAfter("url=").substringBefore("&") else null
-
-        if (encodedParam.isNullOrBlank()) return null
-
-        return runCatching {
-            val decoded = normalizeUrl(base64Decode(encodedParam))
-            if (decoded.startsWith("http://", ignoreCase = true) ||
-                decoded.startsWith("https://", ignoreCase = true)
-            ) {
-                decoded
-            } else {
-                null
+    private fun detectQuality(source: String, formatId: Int? = null): Int {
+        if (formatId != null) {
+            when (formatId) {
+                37 -> return Qualities.P1080.value
+                22 -> return Qualities.P720.value
+                18 -> return Qualities.P360.value
             }
-        }.getOrNull()
+        }
+        return when {
+            source.contains("1080", true) -> Qualities.P1080.value
+            source.contains("720", true) -> Qualities.P720.value
+            source.contains("480", true) -> Qualities.P480.value
+            source.contains("360", true) -> Qualities.P360.value
+            else -> Qualities.P720.value
+        }
     }
 
-    private fun extractNextHopFromHtml(html: String, baseUrl: String): String? {
-        val metaUrl = Regex("""url=(https?://[^"'\s>]+)""", RegexOption.IGNORE_CASE)
-            .find(html)
-            ?.groupValues
-            ?.get(1)
-
-        val jsUrl = Regex("""window\.location(?:\.href)?\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-            .find(html)
-            ?.groupValues
-            ?.get(1)
-
-        val iframeUrl = runCatching {
-            Jsoup.parse(html, baseUrl).selectFirst("iframe[src]")?.attr("src")
-        }.getOrNull()
-
-        return resolveRelativeUrl(metaUrl ?: jsUrl ?: iframeUrl, baseUrl)
-    }
-
-    private fun inferQuality(url: String): Int = when {
-        url.contains("1080p", ignoreCase = true) -> Qualities.P1080.value
-        url.contains("720p", ignoreCase = true) -> Qualities.P720.value
-        url.contains("480p", ignoreCase = true) -> Qualities.P480.value
-        url.contains("360p", ignoreCase = true) -> Qualities.P360.value
-        else -> Qualities.Unknown.value
-    }
+    private fun isDirectVideoUrl(url: String): Boolean =
+        url.contains(".mp4", ignoreCase = true) ||
+            url.contains("remote_control.php", ignoreCase = true) ||
+            url.contains("googlevideo.com/videoplayback", ignoreCase = true)
 
     override suspend fun loadLinks(
         data: String,
@@ -171,157 +143,220 @@ class MeusAnimesProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val document = app.get(data, headers = defaultHeaders).document
+        val response = runCatching { app.get(data, headers = baseHeaders) }.getOrNull() ?: return false
+        val html = response.text
+        val document = response.document
         var found = false
 
-        // 1. Pega as opções de player do tema DooPlay
-        val playerOptions = document.select("ul#playeroptionsul li.dooplay_player_option")
+        val candidates = mutableListOf<String>()
 
-        for (option in playerOptions) {
-            val post = option.attr("data-post")
-            val nume = option.attr("data-nume")
-            val type = option.attr("data-type")
-            if (post.isBlank() || nume == "trailer") continue
+        // 1. Opções do player via AJAX do DooPlay
+        val options = document.select("ul#playeroptionsul li.dooplay_player_option, ul.playeroptions li, [data-post][data-nume]")
+        for (opt in options) {
+            val post = opt.attr("data-post").trim()
+            val nume = opt.attr("data-nume").trim()
+            val type = opt.attr("data-type").trim().ifBlank { "movie" }
+            if (post.isBlank() || nume.equals("trailer", true)) continue
 
-            // 2. Faz o POST no admin-ajax.php para pegar o embed real
-            val ajaxResponse = app.post(
-                url = "$mainUrl/wp-admin/admin-ajax.php",
-                data = mapOf(
-                    "action" to "doo_player_ajax",
-                    "post" to post,
-                    "nume" to nume,
-                    "type" to type
-                ),
-                headers = defaultHeaders + mapOf("Referer" to data)
-            ).text
+            val ajaxText = runCatching {
+                app.post(
+                    url = "$mainUrl/wp-admin/admin-ajax.php",
+                    data = mapOf(
+                        "action" to "doo_player_ajax",
+                        "post" to post,
+                        "nume" to nume,
+                        "type" to type
+                    ),
+                    headers = baseHeaders + mapOf(
+                        "Referer" to data,
+                        "X-Requested-With" to "XMLHttpRequest"
+                    )
+                ).text
+            }.getOrNull().orEmpty()
 
-            // Extrai a URL do JSON retornado (ex: {"embed_url":"https:\/\/...","type":"iframe"})
-            val rawEmbedUrl = Regex(""""embed_url"\s*:\s*"([^"]+)"""")
-                .find(ajaxResponse)
-                ?.groupValues
-                ?.get(1)
-                ?.let { normalizeUrl(it) }
-                ?: continue
+            extractUrlsFromPayload(ajaxText).forEach { candidates.add(it) }
+        }
 
-            val embedUrl = resolveRelativeUrl(rawEmbedUrl, mainUrl) ?: continue
+        // 2. Fallback direto no HTML do episódio
+        document.select("iframe[src], video source[src], source[src], video[src]").forEach { el ->
+            cleanUrl(el.attr("src"))?.let { candidates.add(it) }
+        }
+        Regex("""https?://[^\s"'<>\\]+(?:blogger\.com/video\.g\?[^\s"'<>\\]+|filevideo1\.com/remote_control\.php[^\s"'<>\\]+)""", RegexOption.IGNORE_CASE)
+            .findAll(html)
+            .mapNotNull { cleanUrl(it.value) }
+            .forEach { candidates.add(it) }
 
-            // 3. Resolve redirecionamentos ou parâmetros Base64 até chegar no Blogger / Player final
-            val resolvedUrl = resolveRedirectChain(embedUrl, data)
-
-            // 4. Se for Blogger, extrai o VIDEO_CONFIG -> googlevideo.com
-            if (resolvedUrl.contains("https://blogger.com", ignoreCase = true)) {
-                if (extractFromBlogger(resolvedUrl, data, callback)) {
-                    found = true
-                }
-            } else {
-                // Caso seja outro player (Streamwish, Filemoon, etc.), o CloudStream resolve nativamente
-                if (loadExtractor(resolvedUrl, data, subtitleCallback, callback)) {
-                    found = true
-                }
+        // 3. Resolve cada candidato
+        for (rawCandidate in candidates.distinct()) {
+            val startUrl = cleanUrl(rawCandidate) ?: continue
+            if (resolveCandidate(startUrl, data, subtitleCallback, callback)) {
+                found = true
             }
         }
 
         return found
     }
 
-    private suspend fun resolveRedirectChain(startUrl: String, referer: String): String {
-        var currentUrl = decodeBase64ParamIfPresent(startUrl) ?: startUrl
-        var currentReferer = referer
+    private fun extractUrlsFromPayload(payload: String): List<String> {
+        if (payload.isBlank()) return emptyList()
+        val results = mutableListOf<String>()
 
-        // Segue até 4 saltos (301/302, meta-refresh, window.location ou iframe)
-        repeat(4) {
-            if (currentUrl.contains("https://blogger.com", ignoreCase = true)) return currentUrl
-
-            val response = app.get(
-                url = currentUrl,
-                referer = currentReferer,
-                headers = defaultHeaders,
-                allowRedirects = true
-            )
-
-            // Se houve redirecionamento HTTP 301/302
-            if (response.url != currentUrl) {
-                currentReferer = currentUrl
-                currentUrl = decodeBase64ParamIfPresent(response.url) ?: response.url
-                return@repeat
-            }
-
-            // Verifica se o HTML tem iframe, meta refresh ou window.location para o Blogger
-            val bloggerMatch = Regex("""https?://[^\s"'<>\\]*blogger\.com/video\.g\?[^\s"'<>\\]*""")
-                .find(response.text)
-                ?.value
-                ?.let { normalizeUrl(it) }
-
-            if (bloggerMatch != null) return bloggerMatch
-
-            val nextHop = extractNextHopFromHtml(response.text, currentUrl)
-            if (nextHop != null && nextHop != currentUrl) {
-                currentReferer = currentUrl
-                currentUrl = decodeBase64ParamIfPresent(nextHop) ?: nextHop
-            } else {
-                return currentUrl
-            }
+        val keyRegex = Regex("""["'](?:embed_url|embed|url|iframe|src|link)["']\s*:\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+        keyRegex.findAll(payload).forEach { match ->
+            cleanUrl(match.groupValues[1])?.let { results.add(it) }
         }
-        return currentUrl
+
+        Jsoup.parse(payload).select("iframe[src], video source[src], source[src]").forEach { el ->
+            cleanUrl(el.attr("src"))?.let { results.add(it) }
+        }
+
+        return results
     }
 
-    private suspend fun extractFromBlogger(
-        bloggerUrl: String,
+    private suspend fun resolveCandidate(
+        startUrl: String,
+        initialReferer: String,
+        subtitleCallback: (SubtitleFile) -> Unit,
+        callback: (ExtractorLink) -> Unit
+    ): Boolean {
+        var currentUrl = startUrl
+        var currentReferer = initialReferer
+
+        if (isDirectVideoUrl(currentUrl)) {
+            return emitVideoLink(currentUrl, currentReferer, callback)
+        }
+
+        // Segue redirecionamentos HTTP passo a passo sem baixar o vídeo inteiro
+        for (step in 0..5) {
+            val res = runCatching {
+                app.get(
+                    url = currentUrl,
+                    referer = currentReferer,
+                    headers = baseHeaders,
+                    allowRedirects = false
+                )
+            }.getOrNull() ?: break
+
+            val location = res.headers["Location"] ?: res.headers["location"]
+            if (!location.isNullOrBlank()) {
+                currentReferer = currentUrl
+                currentUrl = cleanUrl(location) ?: fixUrl(location)
+                if (isDirectVideoUrl(currentUrl)) {
+                    return emitVideoLink(currentUrl, currentReferer, callback)
+                }
+                continue
+            }
+
+            val body = res.text
+            if (body.isBlank()) break
+
+            // 1. Verifica <video source src="..."> / <source src="..."> via Jsoup (já decodifica &amp;)
+            val parsedDoc = Jsoup.parse(body, currentUrl)
+            val sourceTagUrl = parsedDoc.selectFirst("video source[src], source[src]")
+                ?.attr("src")
+                ?.let { cleanUrl(it) }
+            if (!sourceTagUrl.isNullOrBlank()) {
+                return emitVideoLink(sourceTagUrl, currentUrl, callback)
+            }
+
+            // 2. Verifica remote_control.php ou .mp4 no HTML
+            val directInHtml = Regex("""https?://[^\s"'<>\\]*(?:filevideo1\.com/remote_control\.php[^\s"'<>\\]*|[^\s"'<>\\]*\.mp4[^\s"'<>\\]*)""", RegexOption.IGNORE_CASE)
+                .find(body)
+                ?.value
+                ?.let { cleanUrl(it) }
+            if (!directInHtml.isNullOrBlank()) {
+                return emitVideoLink(directInHtml, currentUrl, callback)
+            }
+
+            // 3. Se for página do Blogger com VIDEO_CONFIG ou googlevideo
+            if (currentUrl.contains("blogger.com/video.g", ignoreCase = true)) {
+                if (emitBloggerStreamsFromHtml(body, currentUrl, callback)) {
+                    return true
+                }
+            }
+
+            // 4. Se houver próximo iframe, avança nele no próximo passo
+            val nextIframe = parsedDoc.selectFirst("iframe[src]")?.attr("src")?.let { cleanUrl(it) }
+            if (!nextIframe.isNullOrBlank() && nextIframe != currentUrl) {
+                currentReferer = currentUrl
+                currentUrl = nextIframe
+            } else {
+                break
+            }
+        }
+
+        // Último recurso: extractors padrão do CloudStream
+        return loadExtractor(currentUrl, currentReferer, subtitleCallback, callback)
+    }
+
+    private suspend fun emitVideoLink(
+        videoUrl: String,
         referer: String,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val html = app.get(
-            url = bloggerUrl,
-            referer = referer,
-            headers = defaultHeaders
-        ).text
-
-        // O Blogger guarda os streams dentro de var VIDEO_CONFIG = {"streams":[...]}
-        val streamRegex = Regex(""""play_url"\s*:\s*"([^"]+)"[^}]*"format_id"\s*:\s*(\d+)""")
-        val matches = streamRegex.findAll(html).toList()
-
-        if (matches.isEmpty()) {
-            // Fallback para qualquer https://googlevideo.com no HTML
-            val fallbackRegex = Regex("""https?://[^\s"'<>\\]+googlevideo\.com/videoplayback[^\s"'<>\\]*""")
-            val fallbackUrl = fallbackRegex.find(html)?.value?.let { normalizeUrl(it) } ?: return false
-
-            callback.invoke(
-                newExtractorLink(
-                    source = this.name,
-                    name = "${this.name} - Blogger",
-                    url = fallbackUrl,
-                    type = ExtractorLinkType.VIDEO
-                ) {
-                    this.referer = "https://blogger.com"
-                    this.quality = Qualities.Unknown.value
-                }
-            )
-            return true
-        }
-
-        matches.forEach { match ->
-            val videoUrl = normalizeUrl(match.groupValues[1])
-            val formatId = match.groupValues[2].toIntOrNull()
-            // format_id 18 = 360p, 22 = 720p, 37 = 1080p no Blogger/GoogleVideo
-            val quality = when (formatId) {
-                37 -> Qualities.P1080.value
-                22 -> Qualities.P720.value
-                18 -> Qualities.P360.value
-                else -> inferQuality(videoUrl)
+        val clean = cleanUrl(videoUrl) ?: return false
+        val quality = detectQuality(clean)
+        callback.invoke(
+            newExtractorLink(
+                source = this.name,
+                name = "${this.name} 720p",
+                url = clean,
+                isM3u8 = false
+            ) {
+                this.referer = referer
+                this.quality = quality
             }
+        )
+        return true
+    }
 
-            callback.invoke(
-                newExtractorLink(
-                    source = this.name,
-                    name = "${this.name} - Blogger",
-                    url = videoUrl,
-                    type = ExtractorLinkType.VIDEO
-                ) {
-                    this.referer = "https://blogger.com"
-                    this.quality = quality
-                }
-            )
+    private suspend fun emitBloggerStreamsFromHtml(
+        html: String,
+        referer: String,
+        callback: (ExtractorLink) -> Unit
+    ): Boolean {
+        val streamMatches = Regex(""""play_url"\s*:\s*"([^"]+)"[^}]*"format_id"\s*:\s*(\d+)""")
+            .findAll(html)
+            .toList()
+
+        if (streamMatches.isNotEmpty()) {
+            var emitted = false
+            streamMatches.forEach { match ->
+                val videoUrl = cleanUrl(match.groupValues[1]) ?: return@forEach
+                val formatId = match.groupValues[2].toIntOrNull()
+                callback.invoke(
+                    newExtractorLink(
+                        source = this.name,
+                        name = "${this.name} - Blogger",
+                        url = videoUrl,
+                        isM3u8 = false
+                    ) {
+                        this.referer = referer
+                        this.quality = detectQuality(videoUrl, formatId)
+                    }
+                )
+                emitted = true
+            }
+            return emitted
         }
+
+        val fallbackUrl = Regex("""https?://[^\s"'<>\\]+googlevideo\.com/videoplayback[^\s"'<>\\]*""")
+            .find(html)
+            ?.value
+            ?.let { cleanUrl(it) }
+            ?: return false
+
+        callback.invoke(
+            newExtractorLink(
+                source = this.name,
+                name = "${this.name} - Blogger",
+                url = fallbackUrl,
+                isM3u8 = false
+            ) {
+                this.referer = referer
+                this.quality = detectQuality(fallbackUrl)
+            }
+        )
         return true
     }
 }
