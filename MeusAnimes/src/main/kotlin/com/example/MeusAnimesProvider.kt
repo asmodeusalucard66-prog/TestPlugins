@@ -151,4 +151,129 @@ class MeusAnimesProvider : MainAPI() {
         val candidates = mutableListOf<String>()
 
         // 1. Opções do player via AJAX do DooPlay
-        val options = document.
+        val options = document.select("ul#playeroptionsul li.dooplay_player_option, ul.playeroptions li, [data-post][data-nume]")
+        for (opt in options) {
+            val post = opt.attr("data-post").trim()
+            val nume = opt.attr("data-nume").trim()
+            val type = opt.attr("data-type").trim().ifBlank { "movie" }
+            if (post.isBlank() || nume.equals("trailer", true)) continue
+
+            val ajaxText = runCatching {
+                app.post(
+                    url = "$mainUrl/wp-admin/admin-ajax.php",
+                    data = mapOf(
+                        "action" to "doo_player_ajax",
+                        "post" to post,
+                        "nume" to nume,
+                        "type" to type
+                    ),
+                    headers = baseHeaders + mapOf(
+                        "Referer" to data,
+                        "X-Requested-With" to "XMLHttpRequest"
+                    )
+                ).text
+            }.getOrNull().orEmpty()
+
+            extractUrlsFromPayload(ajaxText).forEach { candidates.add(it) }
+        }
+
+        // 2. Fallback direto no HTML do episódio
+        document.select("iframe[src], video source[src], source[src], video[src]").forEach { el ->
+            cleanUrl(el.attr("src"))?.let { candidates.add(it) }
+        }
+        Regex("""https?://[^\s"'<>\\]+(?:blogger\.com/video\.g\?[^\s"'<>\\]+|filevideo1\.com/remote_control\.php[^\s"'<>\\]+)""", RegexOption.IGNORE_CASE)
+            .findAll(html)
+            .mapNotNull { cleanUrl(it.value) }
+            .forEach { candidates.add(it) }
+
+        // 3. Resolve cada candidato
+        for (rawCandidate in candidates.distinct()) {
+            val startUrl = cleanUrl(rawCandidate) ?: continue
+            if (resolveCandidate(startUrl, data, subtitleCallback, callback)) {
+                found = true
+            }
+        }
+
+        return found
+    }
+
+    private fun extractUrlsFromPayload(payload: String): List<String> {
+        if (payload.isBlank()) return emptyList()
+        val results = mutableListOf<String>()
+
+        val keyRegex = Regex("""["'](?:embed_url|embed|url|iframe|src|link)["']\s*:\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+        keyRegex.findAll(payload).forEach { match ->
+            cleanUrl(match.groupValues[1])?.let { results.add(it) }
+        }
+
+        Jsoup.parse(payload).select("iframe[src], video source[src], source[src]").forEach { el ->
+            cleanUrl(el.attr("src"))?.let { results.add(it) }
+        }
+
+        return results
+    }
+
+    private suspend fun resolveCandidate(
+        startUrl: String,
+        initialReferer: String,
+        subtitleCallback: (SubtitleFile) -> Unit,
+        callback: (ExtractorLink) -> Unit
+    ): Boolean {
+        var currentUrl = startUrl
+        var currentReferer = initialReferer
+
+        if (isDirectVideoUrl(currentUrl)) {
+            return emitVideoLink(currentUrl, currentReferer, callback)
+        }
+
+        // Segue redirecionamentos HTTP passo a passo sem baixar o vídeo inteiro
+        for (step in 0..5) {
+            val res = runCatching {
+                app.get(
+                    url = currentUrl,
+                    referer = currentReferer,
+                    headers = baseHeaders,
+                    allowRedirects = false
+                )
+            }.getOrNull() ?: break
+
+            val location = res.headers["Location"] ?: res.headers["location"]
+            if (!location.isNullOrBlank()) {
+                currentReferer = currentUrl
+                currentUrl = cleanUrl(location) ?: fixUrl(location)
+                if (isDirectVideoUrl(currentUrl)) {
+                    return emitVideoLink(currentUrl, currentReferer, callback)
+                }
+                continue
+            }
+
+            val body = res.text
+            if (body.isBlank()) break
+
+            // 1. Verifica <video source src="..."> / <source src="..."> via Jsoup (já decodifica &amp;)
+            val parsedDoc = Jsoup.parse(body, currentUrl)
+            val sourceTagUrl = parsedDoc.selectFirst("video source[src], source[src]")
+                ?.attr("src")
+                ?.let { cleanUrl(it) }
+            if (!sourceTagUrl.isNullOrBlank()) {
+                return emitVideoLink(sourceTagUrl, currentUrl, callback)
+            }
+
+            // 2. Verifica remote_control.php ou .mp4 no HTML
+            val directInHtml = Regex("""https?://[^\s"'<>\\]*(?:filevideo1\.com/remote_control\.php[^\s"'<>\\]*|[^\s"'<>\\]*\.mp4[^\s"'<>\\]*)""", RegexOption.IGNORE_CASE)
+                .find(body)
+                ?.value
+                ?.let { cleanUrl(it) }
+            if (!directInHtml.isNullOrBlank()) {
+                return emitVideoLink(directInHtml, currentUrl, callback)
+            }
+
+            // 3. Se for página do Blogger com VIDEO_CONFIG ou googlevideo
+            if (currentUrl.contains("blogger.com/video.g", ignoreCase = true)) {
+                if (emitBloggerStreamsFromHtml(body, currentUrl, callback)) {
+                    return true
+                }
+            }
+
+            // 4. Se houver próximo iframe, avança nele no próximo passo
+            val nextIframe = parsedDoc.selectFirst("iframe[src]")?.attr("src")?.let
