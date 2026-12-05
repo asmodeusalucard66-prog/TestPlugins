@@ -166,7 +166,7 @@ class TokyvideoProvider : MainAPI() {
         }
     }
 
-    private fun fetchPlayerflixEmbeds(episodeUrl: String, htmlText: String): List<String> {
+    private suspend fun fetchPlayerflixEmbeds(episodeUrl: String, htmlText: String): List<String> {
         val embeds = mutableListOf<String>()
 
         // Procura URLs do playerflix.ink/serie/{id}/{season}/{episode}
@@ -179,18 +179,14 @@ class TokyvideoProvider : MainAPI() {
             val referer = "$playerflixBaseUrl/serie/$id/$season/$episode"
 
             try {
-                val resp = runCatching {
-                    kotlinx.coroutines.runBlocking {
-                        app.get(
-                            ajaxUrl,
-                            headers = mapOf(
-                                "User-Agent" to mobileUserAgent,
-                                "Referer" to referer,
-                                "X-Requested-With" to "XMLHttpRequest"
-                            )
-                        ).text
-                    }
-                }.getOrDefault("")
+                val resp = app.get(
+                    ajaxUrl,
+                    headers = mapOf(
+                        "User-Agent" to mobileUserAgent,
+                        "Referer" to referer,
+                        "X-Requested-With" to "XMLHttpRequest"
+                    )
+                ).text
 
                 Regex("""https?://[^\s"'<>\\]+blogger\.com/video\.g\?token=[a-zA-Z0-9_\-]+""")
                     .findAll(extractor.cleanEscapedText(resp))
