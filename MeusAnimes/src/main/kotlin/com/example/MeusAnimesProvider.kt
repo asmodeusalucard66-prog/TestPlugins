@@ -310,27 +310,6 @@ class MeusAnimesProvider : MainAPI() {
         return true
     }
 
-        private suspend fun emitVideoLink(
-        videoUrl: String,
-        referer: String,
-        callback: (ExtractorLink) -> Unit
-    ): Boolean {
-        val clean = cleanUrl(videoUrl) ?: return false
-        val quality = detectQuality(clean)
-        callback.invoke(
-            newExtractorLink(
-                source = this.name,
-                name = "${this.name} 720p",
-                url = clean,
-                type = ExtractorLinkType.VIDEO
-            ) {
-                this.referer = referer
-                this.quality = quality
-            }
-        )
-        return true
-    }
-
     private suspend fun emitBloggerStreamsFromHtml(
         html: String,
         referer: String,
