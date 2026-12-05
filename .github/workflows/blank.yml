@@ -16,6 +16,15 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '17'
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
       - run: chmod +x gradlew && ./gradlew make makePluginsJson
       - name: Prepare Pages
         run: |
@@ -27,3 +36,4 @@ jobs:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           publish_branch: builds
           publish_dir: ./pages_out
+
