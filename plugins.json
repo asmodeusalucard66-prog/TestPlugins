@@ -61,10 +61,10 @@
         "name": "ExampleProvider"
     },
     {
-        "fileHash": "sha256-625416fc0f0d73096d68bef8384d80de53d9f2ef788900d0d6c9afa8dc5e9183",
+        "fileHash": "sha256-4f7d601876e03cb663139012d0c5424249fb811fdce2117ea471b2856e4d35bc",
         "apiVersion": 1,
         "repositoryUrl": "https://github.com/asmodeusalucard66-prog/TestPlugins",
-        "fileSize": 19944,
+        "fileSize": 23473,
         "status": 1,
         "language": "pt-br",
         "authors": [
