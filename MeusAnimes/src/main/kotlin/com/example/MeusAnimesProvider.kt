@@ -150,10 +150,9 @@ class MeusAnimesProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val response = runCatching { app.get(data, headers = baseHeaders) }.getOrNull() ?: return false
+        val response = runCatching { app.get(data, headers = baseHeaders, timeout = 15) }.getOrNull() ?: return false
         val html = response.text
         val document = response.document
-        var found = false
 
         val candidates = linkedSetOf<String>()
 
@@ -176,15 +175,16 @@ class MeusAnimesProvider : MainAPI() {
                     headers = baseHeaders + mapOf(
                         "Referer" to data,
                         "X-Requested-With" to "XMLHttpRequest"
-                    )
+                    ),
+                    timeout = 10
                 ).text
             }.getOrNull().orEmpty()
 
             extractUrlsFromPayload(ajaxText).forEach { candidates.add(it) }
         }
 
-        document.select("iframe[src], video source[src], source[src], video[src], a[href]").forEach { el ->
-            cleanUrl(el.attr("src").ifBlank { el.attr("href") })?.let { candidates.add(it) }
+        document.select("iframe[src], video source[src], source[src], video[src]").forEach { el ->
+            cleanUrl(el.attr("src"))?.let { candidates.add(it) }
         }
 
         Regex(
@@ -195,7 +195,8 @@ class MeusAnimesProvider : MainAPI() {
             .mapNotNull { cleanUrl(it.value) }
             .forEach { candidates.add(it) }
 
-        for (rawCandidate in candidates) {
+        var found = false
+        for (rawCandidate in candidates.take(15)) {
             val startUrl = cleanUrl(rawCandidate) ?: continue
             if (resolveCandidate(startUrl, data, subtitleCallback, callback)) {
                 found = true
@@ -229,6 +230,7 @@ class MeusAnimesProvider : MainAPI() {
         val params = extractTmdbParams(embedUrl) ?: return false
         val (tmdb, season, episode) = params
         var anyFound = false
+        val effectiveReferer = embedUrl.ifBlank { "$mainUrl/" }
 
         val hosts = listOf(
             "https://serv01.meusdoramas.club",
@@ -241,8 +243,9 @@ class MeusAnimesProvider : MainAPI() {
             val body = runCatching {
                 app.get(
                     url = apiUrl,
-                    referer = "$host/",
-                    headers = baseHeaders + mapOf("X-Requested-With" to "XMLHttpRequest")
+                    referer = effectiveReferer,
+                    headers = baseHeaders + mapOf("X-Requested-With" to "XMLHttpRequest"),
+                    timeout = 10
                 ).text
             }.getOrNull().orEmpty()
 
@@ -264,28 +267,36 @@ class MeusAnimesProvider : MainAPI() {
                 when {
                     foundUrl.contains("blogger.com", ignoreCase = true) -> {
                         val bHtml = runCatching {
-                            app.get(foundUrl, referer = "$host/", headers = baseHeaders).text
+                            app.get(foundUrl, referer = effectiveReferer, headers = baseHeaders, timeout = 10).text
                         }.getOrNull().orEmpty()
                         if (emitBloggerStreamsFromHtml(bHtml, foundUrl, callback)) anyFound = true
                     }
                     foundUrl.contains("video.meusdoramas.club", ignoreCase = true) -> {
                         val playerHtml = runCatching {
-                            app.get(foundUrl, referer = "$host/", headers = baseHeaders).text
+                            app.get(foundUrl, referer = effectiveReferer, headers = baseHeaders, timeout = 10).text
                         }.getOrNull().orEmpty()
+
                         val directMatch = Regex(
-                            """https?://[^\s"'<>\\]*(?:filevideo1\.com/remote_control\.php[^\s"'<>\\]*|[^\s"'<>\\]*\.(?:mp4|m3u8)[^\s"'<>\\]*)""",
+                            """(?:file|src|url)\s*[:=]\s*["']?(https?://[^\s"'<>\\]+(?:filevideo1\.com/remote_control\.php[^\s"'<>\\]*|[^\s"'<>\\]*\.(?:mp4|m3u8)[^\s"'<>\\]*))""",
                             RegexOption.IGNORE_CASE
-                        ).find(playerHtml)?.value?.let { cleanUrl(it) }
+                        ).find(playerHtml)?.groupValues?.getOrNull(1)?.let { cleanUrl(it) }
+                            ?: Regex(
+                                """https?://[^\s"'<>\\]*(?:filevideo1\.com/remote_control\.php[^\s"'<>\\]*|[^\s"'<>\\]*\.(?:mp4|m3u8)[^\s"'<>\\]*)""",
+                                RegexOption.IGNORE_CASE
+                            ).find(playerHtml)?.value?.let { cleanUrl(it) }
+
                         if (!directMatch.isNullOrBlank() && emitVideoLink(directMatch, foundUrl, callback)) {
+                            anyFound = true
+                        } else if (resolveCandidate(foundUrl, effectiveReferer, subtitleCallback, callback)) {
                             anyFound = true
                         }
                     }
                     isDirectVideoUrl(foundUrl) -> {
-                        val ref = if (foundUrl.contains("uqload", true)) "https://uqload.vc/" else "$host/"
+                        val ref = if (foundUrl.contains("uqload", true)) "https://uqload.vc/" else effectiveReferer
                         if (emitVideoLink(foundUrl, ref, callback)) anyFound = true
                     }
                     else -> {
-                        if (resolveCandidate(foundUrl, "$host/", subtitleCallback, callback)) anyFound = true
+                        if (resolveCandidate(foundUrl, effectiveReferer, subtitleCallback, callback)) anyFound = true
                     }
                 }
             }
