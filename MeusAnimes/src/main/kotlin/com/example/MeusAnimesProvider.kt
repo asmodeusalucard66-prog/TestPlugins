@@ -150,7 +150,6 @@ class MeusAnimesProvider : MainAPI() {
 
         val candidates = mutableListOf<String>()
 
-        // 1. Opções do player via AJAX do DooPlay
         val options = document.select("ul#playeroptionsul li.dooplay_player_option, ul.playeroptions li, [data-post][data-nume]")
         for (opt in options) {
             val post = opt.attr("data-post").trim()
@@ -177,7 +176,6 @@ class MeusAnimesProvider : MainAPI() {
             extractUrlsFromPayload(ajaxText).forEach { candidates.add(it) }
         }
 
-        // 2. Fallback direto no HTML do episódio
         document.select("iframe[src], video source[src], source[src], video[src]").forEach { el ->
             cleanUrl(el.attr("src"))?.let { candidates.add(it) }
         }
@@ -186,7 +184,6 @@ class MeusAnimesProvider : MainAPI() {
             .mapNotNull { cleanUrl(it.value) }
             .forEach { candidates.add(it) }
 
-        // 3. Resolve cada candidato
         for (rawCandidate in candidates.distinct()) {
             val startUrl = cleanUrl(rawCandidate) ?: continue
             if (resolveCandidate(startUrl, data, subtitleCallback, callback)) {
@@ -219,4 +216,138 @@ class MeusAnimesProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        var
+        var currentUrl = startUrl
+        var currentReferer = initialReferer
+
+        if (isDirectVideoUrl(currentUrl)) {
+            return emitVideoLink(currentUrl, currentReferer, callback)
+        }
+
+        for (step in 0..5) {
+            val res = runCatching {
+                app.get(
+                    url = currentUrl,
+                    referer = currentReferer,
+                    headers = baseHeaders,
+                    allowRedirects = false
+                )
+            }.getOrNull() ?: break
+
+            val location = res.headers["Location"] ?: res.headers["location"]
+            if (!location.isNullOrBlank()) {
+                currentReferer = currentUrl
+                currentUrl = cleanUrl(location) ?: fixUrl(location)
+                if (isDirectVideoUrl(currentUrl)) {
+                    return emitVideoLink(currentUrl, currentReferer, callback)
+                }
+                continue
+            }
+
+            val body = res.text
+            if (body.isBlank()) break
+
+            val parsedDoc = Jsoup.parse(body, currentUrl)
+            val sourceTagUrl = parsedDoc.selectFirst("video source[src], source[src]")
+                ?.attr("src")
+                ?.let { cleanUrl(it) }
+            if (!sourceTagUrl.isNullOrBlank()) {
+                return emitVideoLink(sourceTagUrl, currentUrl, callback)
+            }
+
+            val directInHtml = Regex("""https?://[^\s"'<>\\]*(?:filevideo1\.com/remote_control\.php[^\s"'<>\\]*|[^\s"'<>\\]*\.mp4[^\s"'<>\\]*)""", RegexOption.IGNORE_CASE)
+                .find(body)
+                ?.value
+                ?.let { cleanUrl(it) }
+            if (!directInHtml.isNullOrBlank()) {
+                return emitVideoLink(directInHtml, currentUrl, callback)
+            }
+
+            if (currentUrl.contains("blogger.com/video.g", ignoreCase = true)) {
+                if (emitBloggerStreamsFromHtml(body, currentUrl, callback)) {
+                    return true
+                }
+            }
+
+            val nextIframe = parsedDoc.selectFirst("iframe[src]")?.attr("src")?.let { cleanUrl(it) }
+            if (!nextIframe.isNullOrBlank() && nextIframe != currentUrl) {
+                currentReferer = currentUrl
+                currentUrl = nextIframe
+            } else {
+                break
+            }
+        }
+
+        return loadExtractor(currentUrl, currentReferer, subtitleCallback, callback)
+    }
+
+    private suspend fun emitVideoLink(
+        videoUrl: String,
+        referer: String,
+        callback: (ExtractorLink) -> Unit
+    ): Boolean {
+        val clean = cleanUrl(videoUrl) ?: return false
+        val quality = detectQuality(clean)
+        callback.invoke(
+            newExtractorLink(
+                source = this.name,
+                name = "${this.name} 720p",
+                url = clean,
+                type = ExtractorLinkType.VIDEO
+            ) {
+                this.referer = referer
+                this.quality = quality
+            }
+        )
+        return true
+    }
+
+    private suspend fun emitBloggerStreamsFromHtml(
+        html: String,
+        referer: String,
+        callback: (ExtractorLink) -> Unit
+    ): Boolean {
+        val streamMatches = Regex(""""play_url"\s*:\s*"([^"]+)"[^}]*"format_id"\s*:\s*(\d+)""")
+            .findAll(html)
+            .toList()
+
+        if (streamMatches.isNotEmpty()) {
+            var emitted = false
+            streamMatches.forEach { match ->
+                val videoUrl = cleanUrl(match.groupValues[1]) ?: return@forEach
+                val formatId = match.groupValues[2].toIntOrNull()
+                callback.invoke(
+                    newExtractorLink(
+                        source = this.name,
+                        name = "${this.name} - Blogger",
+                        url = videoUrl,
+                        type = ExtractorLinkType.VIDEO
+                    ) {
+                        this.referer = referer
+                        this.quality = detectQuality(videoUrl, formatId)
+                    }
+                )
+                emitted = true
+            }
+            return emitted
+        }
+
+        val fallbackUrl = Regex("""https?://[^\s"'<>\\]+googlevideo\.com/videoplayback[^\s"'<>\\]*""")
+            .find(html)
+            ?.value
+            ?.let { cleanUrl(it) }
+            ?: return false
+
+        callback.invoke(
+            newExtractorLink(
+                source = this.name,
+                name = "${this.name} - Blogger",
+                url = fallbackUrl,
+                type = ExtractorLinkType.VIDEO
+            ) {
+                this.referer = referer
+                this.quality = detectQuality(fallbackUrl)
+            }
+        )
+        return true
+    }
+}
