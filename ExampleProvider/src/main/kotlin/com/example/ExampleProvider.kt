@@ -232,13 +232,14 @@ class ExampleProvider : MainAPI() {
             if (isInvalidUrl(data)) return false
             val pageUrl = fixUrl(data)
             val pageResp = app.get(pageUrl)
-            val html = pageResp.text
+            val html = pageResp.text.replace("\\/", "/")
             val doc = pageResp.document
 
+            val mobileUa = "Mozilla/5.0 (Linux; Android 10; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Mobile Safari/537.36"
             val baseHeaders = mapOf(
                 "Referer" to pageUrl,
                 "Origin" to mainUrl,
-                "User-Agent" to "Mozilla/5.0 (Linux; Android 10; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Mobile Safari/537.36"
+                "User-Agent" to mobileUa
             )
 
             val directMediaRegex = Regex(
@@ -249,25 +250,35 @@ class ExampleProvider : MainAPI() {
             var found = false
             val seenStreams = mutableSetOf<String>()
 
-            fun emitMedia(rawUrl: String, referer: String, label: String) {
+            suspend fun emitMedia(rawUrl: String, referer: String, label: String) {
                 val cleanMedia = rawUrl.replace("\\/", "/").trim()
                 if (cleanMedia.isBlank() || isInvalidUrl(cleanMedia)) return
                 if (!seenStreams.add(cleanMedia)) return
+
+                val isM3u8 = cleanMedia.contains(".m3u8", ignoreCase = true)
+                val origin = Regex("""^(https?://[^/]+)""").find(referer)?.groupValues?.getOrNull(1) ?: mainUrl
+
                 found = true
                 callback.invoke(
                     newExtractorLink(
                         source = name,
                         name = "$name $label",
-                        url = cleanMedia
+                        url = cleanMedia,
+                        type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
                     ) {
                         this.referer = referer
                         this.quality = Qualities.Unknown.value
+                        this.headers = mapOf(
+                            "User-Agent" to mobileUa,
+                            "Referer" to referer,
+                            "Origin" to origin
+                        )
                     }
                 )
             }
 
-            directMediaRegex.findAll(html).forEach {
-                emitMedia(it.value, pageUrl, "Page")
+            for (match in directMediaRegex.findAll(html)) {
+                emitMedia(match.value, pageUrl, "Page")
             }
 
             val embedPath: String? = Regex("""embed_url\s*:\s*["']([^"']+)["']""")
@@ -277,10 +288,10 @@ class ExampleProvider : MainAPI() {
 
             val embedUrl = fixUrlNull(embedPath)
             if (embedUrl != null && !isInvalidUrl(embedUrl)) {
-                val embedText = app.get(embedUrl, headers = baseHeaders).text
+                val embedText = app.get(embedUrl, headers = baseHeaders).text.replace("\\/", "/")
 
-                directMediaRegex.findAll(embedText).forEach {
-                    emitMedia(it.value, embedUrl, "Embed")
+                for (match in directMediaRegex.findAll(embedText)) {
+                    emitMedia(match.value, embedUrl, "Embed")
                 }
 
                 val xRoutes = Regex(
@@ -288,7 +299,7 @@ class ExampleProvider : MainAPI() {
                     RegexOption.IGNORE_CASE
                 )
                     .findAll(embedText)
-                    .mapNotNull { fixUrlNull(it.value.replace("\\/", "/")) }
+                    .mapNotNull { fixUrlNull(it.value) }
                     .distinct()
                     .toList()
 
@@ -300,20 +311,38 @@ class ExampleProvider : MainAPI() {
                         continue
                     }
 
-                    val routeText = app.get(routeUrl, headers = baseHeaders + ("Referer" to playerReferer)).text
+                    val routeResp = app.get(
+                        routeUrl,
+                        headers = baseHeaders + ("Referer" to playerReferer),
+                        allowRedirects = false
+                    )
 
-                    directMediaRegex.findAll(routeText).forEach {
-                        emitMedia(it.value, routeUrl, "X-API")
+                    val redirectLoc = routeResp.headers["Location"] ?: routeResp.headers["location"]
+                    if (!redirectLoc.isNullOrBlank()) {
+                        val resolvedRedirect = fixUrlNull(redirectLoc)
+                        if (resolvedRedirect != null && (resolvedRedirect.contains(".mp4", true) || resolvedRedirect.contains(".m3u8", true))) {
+                            emitMedia(resolvedRedirect, routeUrl, "Redirect")
+                            continue
+                        }
                     }
 
-                    Regex("""["']?(?:url|file|src|stream|link|playUrl|videoUrl)["']?\s*[:=]\s*["'](https?://[^"']+)["']""", RegexOption.IGNORE_CASE)
-                        .findAll(routeText)
-                        .forEach { m ->
-                            val candidate = m.groupValues.getOrNull(1).orEmpty().replace("\\/", "/")
-                            if (candidate.contains(".mp4", true) || candidate.contains(".m3u8", true) || candidate.contains("/x/", true)) {
-                                emitMedia(candidate, routeUrl, "JSON")
-                            }
+                    val routeText = routeResp.text.replace("\\/", "/")
+
+                    for (match in directMediaRegex.findAll(routeText)) {
+                        emitMedia(match.value, routeUrl, "X-API")
+                    }
+
+                    val jsonMatches = Regex(
+                        """["']?(?:url|file|src|stream|link|playUrl|videoUrl)["']?\s*[:=]\s*["'](https?://[^"']+)["']""",
+                        RegexOption.IGNORE_CASE
+                    ).findAll(routeText)
+
+                    for (m in jsonMatches) {
+                        val candidate = m.groupValues.getOrNull(1).orEmpty()
+                        if (candidate.contains(".mp4", true) || candidate.contains(".m3u8", true)) {
+                            emitMedia(candidate, routeUrl, "JSON")
                         }
+                    }
                 }
             }
 
@@ -321,9 +350,9 @@ class ExampleProvider : MainAPI() {
                 val legacyPath = doc.selectFirst("iframe[data-antigo]")?.attr("data-antigo")
                 val legacyUrl = fixUrlNull(legacyPath)
                 if (legacyUrl != null && !isInvalidUrl(legacyUrl)) {
-                    val legacyText = app.get(legacyUrl, headers = baseHeaders).text
-                    directMediaRegex.findAll(legacyText).forEach {
-                        emitMedia(it.value, legacyUrl, "Legacy")
+                    val legacyText = app.get(legacyUrl, headers = baseHeaders).text.replace("\\/", "/")
+                    for (match in directMediaRegex.findAll(legacyText)) {
+                        emitMedia(match.value, legacyUrl, "Legacy")
                     }
                 }
             }
