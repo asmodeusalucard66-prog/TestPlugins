@@ -107,20 +107,37 @@ class MeusAnimesProvider : MainAPI() {
 
     private fun cleanUrl(raw: String?): String? {
         if (raw.isNullOrBlank()) return null
-        val normalized = raw
+
+        // Corta qualquer lixo de JSON/HTML caso venha colado no final
+        val cutBeforeGarbage = raw
+            .substringBefore("&quot;")
+            .substringBefore("&#39;")
+            .substringBefore("\\\"")
+            .substringBefore("\",")
+            .substringBefore("\"]")
+            .substringBefore("],")
+            .substringBefore("]]")
+
+        val normalized = cutBeforeGarbage
             .replace("&amp;", "&")
             .replace("\\/", "/")
             .replace("\\u0026", "&")
             .replace("\\u003d", "=")
+            .replace("\\u003D", "=")
             .replace("\\u002F", "/")
+            .replace("\\u002f", "/")
             .trim()
-            .trim('"', '\'', '\\', ',', ';', ')')
+            .trim('"', '\'', '\\', ',', ';', ')', ']', '[')
 
         if (
             normalized.isBlank() ||
             normalized.startsWith("blob:", true) ||
             normalized.startsWith("data:", true) ||
-            normalized.startsWith("javascript:", true)
+            normalized.startsWith("javascript:", true) ||
+            normalized.contains(" ") ||
+            normalized.contains("\"") ||
+            normalized.contains("]") ||
+            normalized.contains("[")
         ) {
             return null
         }
@@ -143,11 +160,15 @@ class MeusAnimesProvider : MainAPI() {
         Regex("""https?://[a-zA-Z0-9.-]*cdn\.rumble\.cloud[^\s"'<>\\]*\.mp4(?:\?[^\s"'<>\\]*)?""", RegexOption.IGNORE_CASE)
             .containsMatchIn(url)
 
+    private fun isGoogleVideoPlayback(url: String): Boolean =
+        Regex("""^https?://[a-zA-Z0-9.-]*googlevideo\.com/videoplayback\?""", RegexOption.IGNORE_CASE)
+            .containsMatchIn(url)
+
     private fun isDirectVideoUrl(url: String): Boolean {
         if (isBloggerVideoG(url) || isHlsSegment(url)) return false
         return isRumbleMp4(url) ||
-            Regex("""\.(?:mp4|m3u8)(?:[?#&]|$)""", RegexOption.IGNORE_CASE).containsMatchIn(url) ||
-            url.contains("googlevideo.com/videoplayback", ignoreCase = true)
+            isGoogleVideoPlayback(url) ||
+            Regex("""\.(?:mp4|m3u8)(?:[?#&]|$)""", RegexOption.IGNORE_CASE).containsMatchIn(url)
     }
 
     private fun detectQuality(source: String, formatId: Int? = null): Int {
@@ -172,8 +193,28 @@ class MeusAnimesProvider : MainAPI() {
         return Triple(match.groupValues[1], match.groupValues[2], match.groupValues[3])
     }
 
+    private fun extractGoogleVideoUrls(text: String): List<String> {
+        if (text.isBlank()) return emptyList()
+        val unescaped = text
+            .replace("&amp;", "&")
+            .replace("&quot;", "\"")
+            .replace("\\/", "/")
+            .replace("\\u0026", "&")
+            .replace("\\u003d", "=")
+            .replace("\\u002F", "/")
+
+        return Regex("""https?://[a-zA-Z0-9.-]*googlevideo\.com/videoplayback\?[^\s"'<>\\\]\[]+""", RegexOption.IGNORE_CASE)
+            .findAll(unescaped)
+            .mapNotNull { cleanUrl(it.value) }
+            .filter { isGoogleVideoPlayback(it) }
+            .distinct()
+            .toList()
+    }
+
     private fun extractMediaUrlsFromText(text: String): List<String> {
         if (text.isBlank()) return emptyList()
+
+        val googleVideoMatches = extractGoogleVideoUrls(text)
 
         val rumbleMatches = Regex(
             """https?://[a-zA-Z0-9.-]*cdn\.rumble\.cloud[^\s"'<>\\]*\.mp4(?:\?[^\s"'<>\\]*)?""",
@@ -181,11 +222,11 @@ class MeusAnimesProvider : MainAPI() {
         ).findAll(text).mapNotNull { cleanUrl(it.value) }
 
         val genericMediaMatches = Regex(
-            """https?://[^\s"'<>\\]+(?:\.mp4|\.m3u8|googlevideo\.com/videoplayback)(?:[^\s"'<>\\]*)?""",
+            """https?://[^\s"'<>\\]+(?:\.mp4|\.m3u8)(?:[^\s"'<>\\]*)?""",
             RegexOption.IGNORE_CASE
         ).findAll(text).mapNotNull { cleanUrl(it.value) }
 
-        return (rumbleMatches + genericMediaMatches)
+        return (rumbleMatches + googleVideoMatches + genericMediaMatches)
             .filter { isDirectVideoUrl(it) }
             .distinct()
             .sortedByDescending { if (isRumbleMp4(it) || it.contains(".m3u8", true)) 1 else 0 }
@@ -345,7 +386,7 @@ class MeusAnimesProvider : MainAPI() {
                     val bHtml = runCatching {
                         app.get(targetUrl, referer = hostOrigin, headers = baseHeaders, timeout = 6).text
                     }.getOrNull().orEmpty()
-                    if (emitBloggerStreamsFromHtml(bHtml, hostOrigin, callback, emittedUrls)) {
+                    if (emitBloggerStreamsFromHtml(bHtml, targetUrl, callback, emittedUrls)) {
                         foundAny = true
                     }
                     continue
@@ -417,7 +458,7 @@ class MeusAnimesProvider : MainAPI() {
             if (body.isBlank()) break
 
             if (currentUrl.contains("blogger.com", ignoreCase = true)) {
-                if (emitBloggerStreamsFromHtml(body, currentReferer, callback, emittedUrls)) {
+                if (emitBloggerStreamsFromHtml(body, currentUrl, callback, emittedUrls)) {
                     emittedAny = true
                 }
                 break
@@ -467,12 +508,14 @@ class MeusAnimesProvider : MainAPI() {
 
         val isM3u8 = clean.contains(".m3u8", ignoreCase = true)
         val isRumble = isRumbleMp4(clean)
+        val isGoogleVideo = isGoogleVideoPlayback(clean)
         val quality = detectQuality(clean)
         val ua = baseHeaders["User-Agent"] ?: ""
         val origin = Regex("""^(https?://[^/]+)""").find(referer)?.groupValues?.get(1) ?: mainUrl
 
         val label = when {
             isRumble -> "${this.name} Rumble MP4"
+            isGoogleVideo -> "${this.name} - GoogleVideo"
             isM3u8 -> "${this.name} HLS"
             else -> "${this.name} MP4"
         }
@@ -486,11 +529,18 @@ class MeusAnimesProvider : MainAPI() {
             ) {
                 this.referer = referer
                 this.quality = quality
-                this.headers = mapOf(
-                    "User-Agent" to ua,
-                    "Referer" to referer,
-                    "Origin" to origin
-                )
+                this.headers = if (isGoogleVideo) {
+                    mapOf(
+                        "User-Agent" to ua,
+                        "Referer" to referer
+                    )
+                } else {
+                    mapOf(
+                        "User-Agent" to ua,
+                        "Referer" to referer,
+                        "Origin" to origin
+                    )
+                }
             }
         )
         return true
@@ -503,12 +553,11 @@ class MeusAnimesProvider : MainAPI() {
         emittedUrls: MutableSet<String>
     ): Boolean {
         val ua = baseHeaders["User-Agent"] ?: ""
-        val origin = Regex("""^(https?://[^/]+)""").find(referer)?.groupValues?.get(1) ?: mainUrl
         val headersMap = mapOf(
             "User-Agent" to ua,
-            "Referer" to referer,
-            "Origin" to origin
+            "Referer" to referer
         )
+
         val streamMatches = Regex(""""play_url"\s*:\s*"([^"]+)"[^}]+"format_id"\s*:\s*(\d+)""")
             .findAll(html)
             .toList()
@@ -517,7 +566,9 @@ class MeusAnimesProvider : MainAPI() {
             var emitted = false
             streamMatches.forEach { match ->
                 val videoUrl = cleanUrl(match.groupValues[1]) ?: return@forEach
-                if (isBloggerVideoG(videoUrl) || !emittedUrls.add(videoUrl)) return@forEach
+                if (isBloggerVideoG(videoUrl) || !isGoogleVideoPlayback(videoUrl) || !emittedUrls.add(videoUrl)) {
+                    return@forEach
+                }
                 val formatId = match.groupValues[2].toIntOrNull()
                 callback.invoke(
                     newExtractorLink(
@@ -533,29 +584,27 @@ class MeusAnimesProvider : MainAPI() {
                 )
                 emitted = true
             }
-            return emitted
+            if (emitted) return true
         }
 
-        val fallbackUrl = Regex("""https?://[^\s"'<>\\]+googlevideo\.com/videoplayback[^\s"'<>\\]*""")
-            .find(html)
-            ?.value
-            ?.let { cleanUrl(it) }
-            ?: return false
-
-        if (isBloggerVideoG(fallbackUrl) || !emittedUrls.add(fallbackUrl)) return false
-
-        callback.invoke(
-            newExtractorLink(
-                source = this.name,
-                name = "${this.name} - GoogleVideo",
-                url = fallbackUrl,
-                type = ExtractorLinkType.VIDEO
-            ) {
-                this.referer = referer
-                this.quality = detectQuality(fallbackUrl)
-                this.headers = headersMap
-            }
-        )
-        return true
+        val fallbackUrls = extractGoogleVideoUrls(html)
+        var emittedFallback = false
+        for (fallbackUrl in fallbackUrls) {
+            if (isBloggerVideoG(fallbackUrl) || !emittedUrls.add(fallbackUrl)) continue
+            callback.invoke(
+                newExtractorLink(
+                    source = this.name,
+                    name = "${this.name} - GoogleVideo",
+                    url = fallbackUrl,
+                    type = ExtractorLinkType.VIDEO
+                ) {
+                    this.referer = referer
+                    this.quality = detectQuality(fallbackUrl)
+                    this.headers = headersMap
+                }
+            )
+            emittedFallback = true
+        }
+        return emittedFallback
     }
 }
