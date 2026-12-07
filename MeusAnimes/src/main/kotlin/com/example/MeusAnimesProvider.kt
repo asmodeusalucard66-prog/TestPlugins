@@ -255,9 +255,7 @@ class MeusAnimesProvider : MainAPI() {
 
         for (rawCandidate in orderedCandidates.take(6)) {
             val startUrl = cleanUrl(rawCandidate) ?: continue
-            if (resolveCandidate(startUrl, data, subtitleCallback, callback, emittedUrls) && emittedUrls.isNotEmpty()) {
-                return true
-            }
+            resolveCandidate(startUrl, data, subtitleCallback, callback, emittedUrls)
         }
 
         return emittedUrls.isNotEmpty()
@@ -297,9 +295,11 @@ class MeusAnimesProvider : MainAPI() {
         val params = extractTmdbParams(embedUrl) ?: return false
         val (tmdb, season, episode) = params
         val effectiveReferer = embedUrl.ifBlank { "$mainUrl/" }
+        var foundAny = false
 
         for (host in doramasHosts) {
             val apiUrl = "$host/posts/get-video.php?episode_number=$episode&season_number=$season&tmdb=$tmdb"
+            val hostOrigin = Regex("""^(https?://[^/]+)""").find(apiUrl)?.groupValues?.get(1)?.plus("/") ?: apiUrl
             val body = runCatching {
                 app.get(
                     url = apiUrl,
@@ -312,8 +312,8 @@ class MeusAnimesProvider : MainAPI() {
             if (body.isBlank()) continue
 
             for (stream in extractMediaUrlsFromText(body)) {
-                if (emitVideoLink(stream, apiUrl, callback, emittedUrls)) {
-                    return true
+                if (emitVideoLink(stream, hostOrigin, callback, emittedUrls)) {
+                    foundAny = true
                 }
             }
 
@@ -343,26 +343,26 @@ class MeusAnimesProvider : MainAPI() {
             for (targetUrl in targets) {
                 if (targetUrl.contains("blogger.com", ignoreCase = true)) {
                     val bHtml = runCatching {
-                        app.get(targetUrl, referer = apiUrl, headers = baseHeaders, timeout = 6).text
+                        app.get(targetUrl, referer = hostOrigin, headers = baseHeaders, timeout = 6).text
                     }.getOrNull().orEmpty()
-                    if (emitBloggerStreamsFromHtml(bHtml, targetUrl, callback, emittedUrls)) {
-                        return true
+                    if (emitBloggerStreamsFromHtml(bHtml, hostOrigin, callback, emittedUrls)) {
+                        foundAny = true
                     }
                     continue
                 }
 
                 for (stream in extractMediaUrlsFromText(targetUrl)) {
-                    if (emitVideoLink(stream, apiUrl, callback, emittedUrls)) {
-                        return true
+                    if (emitVideoLink(stream, hostOrigin, callback, emittedUrls)) {
+                        foundAny = true
                     }
                 }
 
-                if (loadExtractor(targetUrl, apiUrl, subtitleCallback, callback)) {
-                    return true
+                if (loadExtractor(targetUrl, hostOrigin, subtitleCallback, callback)) {
+                    foundAny = true
                 }
             }
         }
-        return false
+        return foundAny
     }
 
     private suspend fun resolveCandidate(
@@ -374,15 +374,19 @@ class MeusAnimesProvider : MainAPI() {
     ): Boolean {
         var currentUrl = startUrl
         var currentReferer = initialReferer
+        var emittedAny = false
 
         if (currentUrl.contains("meusdoramas.club", ignoreCase = true) && extractTmdbParams(currentUrl) != null) {
             if (resolveMeusDoramas(currentUrl, subtitleCallback, callback, emittedUrls)) {
-                return true
+                emittedAny = true
             }
         }
 
         if (isDirectVideoUrl(currentUrl)) {
-            return emitVideoLink(currentUrl, currentReferer, callback, emittedUrls)
+            if (emitVideoLink(currentUrl, currentReferer, callback, emittedUrls)) {
+                emittedAny = true
+            }
+            return emittedAny
         }
 
         for (step in 0..2) {
@@ -401,7 +405,10 @@ class MeusAnimesProvider : MainAPI() {
                 currentReferer = currentUrl
                 currentUrl = cleanUrl(location) ?: fixUrl(location)
                 if (isDirectVideoUrl(currentUrl)) {
-                    return emitVideoLink(currentUrl, currentReferer, callback, emittedUrls)
+                    if (emitVideoLink(currentUrl, currentReferer, callback, emittedUrls)) {
+                        emittedAny = true
+                    }
+                    break
                 }
                 continue
             }
@@ -410,8 +417,8 @@ class MeusAnimesProvider : MainAPI() {
             if (body.isBlank()) break
 
             if (currentUrl.contains("blogger.com", ignoreCase = true)) {
-                if (emitBloggerStreamsFromHtml(body, currentUrl, callback, emittedUrls)) {
-                    return true
+                if (emitBloggerStreamsFromHtml(body, currentReferer, callback, emittedUrls)) {
+                    emittedAny = true
                 }
                 break
             }
@@ -420,7 +427,7 @@ class MeusAnimesProvider : MainAPI() {
             if (directStreams.isNotEmpty()) {
                 for (stream in directStreams) {
                     if (emitVideoLink(stream, currentUrl, callback, emittedUrls)) {
-                        return true
+                        emittedAny = true
                     }
                 }
             }
@@ -432,7 +439,10 @@ class MeusAnimesProvider : MainAPI() {
 
             if (!nextIframe.isNullOrBlank() && nextIframe != currentUrl) {
                 if (isDirectVideoUrl(nextIframe)) {
-                    return emitVideoLink(nextIframe, currentUrl, callback, emittedUrls)
+                    if (emitVideoLink(nextIframe, currentUrl, callback, emittedUrls)) {
+                        emittedAny = true
+                    }
+                    break
                 }
                 currentReferer = currentUrl
                 currentUrl = nextIframe
@@ -441,6 +451,7 @@ class MeusAnimesProvider : MainAPI() {
             }
         }
 
+        if (emittedAny) return true
         if (isBloggerVideoG(currentUrl)) return false
         return loadExtractor(currentUrl, currentReferer, subtitleCallback, callback)
     }
@@ -492,6 +503,12 @@ class MeusAnimesProvider : MainAPI() {
         emittedUrls: MutableSet<String>
     ): Boolean {
         val ua = baseHeaders["User-Agent"] ?: ""
+        val origin = Regex("""^(https?://[^/]+)""").find(referer)?.groupValues?.get(1) ?: mainUrl
+        val headersMap = mapOf(
+            "User-Agent" to ua,
+            "Referer" to referer,
+            "Origin" to origin
+        )
         val streamMatches = Regex(""""play_url"\s*:\s*"([^"]+)"[^}]+"format_id"\s*:\s*(\d+)""")
             .findAll(html)
             .toList()
@@ -511,7 +528,7 @@ class MeusAnimesProvider : MainAPI() {
                     ) {
                         this.referer = referer
                         this.quality = detectQuality(videoUrl, formatId)
-                        this.headers = mapOf("User-Agent" to ua)
+                        this.headers = headersMap
                     }
                 )
                 emitted = true
@@ -536,7 +553,7 @@ class MeusAnimesProvider : MainAPI() {
             ) {
                 this.referer = referer
                 this.quality = detectQuality(fallbackUrl)
-                this.headers = mapOf("User-Agent" to ua)
+                this.headers = headersMap
             }
         )
         return true
