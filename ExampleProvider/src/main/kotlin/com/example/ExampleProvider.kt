@@ -143,7 +143,7 @@ class ExampleProvider : MainAPI() {
                     ?.substringBefore(" - RedeCanais")
                     ?.trim()
                     ?.takeIf { it.isNotBlank() }
-                ?: return null
+                ?: "Sem Título"
 
             val descContainer: Element? = doc.selectFirst("div[itemprop=description], div.pm-category-description")
             val descImgSrc: String? = descContainer?.selectFirst("p img, img")?.attr("src")
@@ -153,10 +153,14 @@ class ExampleProvider : MainAPI() {
                 ?.takeIf { it.isNotBlank() && !it.startsWith("data:") }
             val poster: String? = fixUrlNull(descImgSrc ?: ogImage ?: imgSrc)
 
-            val metaDesc: String? = doc.selectFirst("meta[name=description]")?.attr("content")?.trim()
-            val plot: String? = doc.selectFirst("div.pm-video-description")?.text()?.trim()
-                ?.takeIf { it.isNotBlank() }
-                ?: metaDesc
+            val descEl: Element? = doc.selectFirst("div.pm-video-description, div[itemprop=description], meta[name=description]")
+            val plot: String? = if (descEl == null) {
+                null
+            } else if (descEl.tagName().equals("meta", ignoreCase = true)) {
+                descEl.attr("content").trim()
+            } else {
+                descEl.text().trim()
+            }
 
             val episodes = mutableListOf<Episode>()
             if (descContainer != null) {
@@ -188,13 +192,22 @@ class ExampleProvider : MainAPI() {
                             if (epUrl.contains("lista-de-episodios", ignoreCase = true)) continue
 
                             epCounter++
+                            val prevText = node.previousSibling()?.toString()
+                                ?.replace(Regex("<[^>]*>"), "")
+                                ?.trim()
+                                .orEmpty()
+
                             val epNumFromHref = Regex("""episodio-(\d+)""", RegexOption.IGNORE_CASE)
                                 .find(rawHref)?.groupValues?.getOrNull(1)?.toIntOrNull()
                             val epNum = epNumFromHref ?: epCounter
 
+                            val epLabel = prevText.removeSuffix("-").trim()
+                                .takeIf { it.isNotBlank() }
+                                ?: "Episódio ${epNum.toString().padStart(2, '0')}"
+
                             episodes.add(
                                 newEpisode(epUrl) {
-                                    this.name = "Episódio ${epNum.toString().padStart(2, '0')}"
+                                    this.name = epLabel
                                     this.season = currentSeason
                                     this.episode = epNum
                                     this.posterUrl = poster
