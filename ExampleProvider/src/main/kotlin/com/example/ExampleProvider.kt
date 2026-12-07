@@ -45,6 +45,7 @@ class ExampleProvider : MainAPI() {
         val posterUrl: String? = fixUrlNull(rawPoster)
 
         val isSeries = href.contains("lista-de-episodios", ignoreCase = true) ||
+                href.contains("temporada", ignoreCase = true) ||
                 title.contains("Temporada", ignoreCase = true) ||
                 title.contains("Episódio", ignoreCase = true)
 
@@ -115,24 +116,19 @@ class ExampleProvider : MainAPI() {
 
         val rawTitle: String = doc.selectFirst("h1[itemprop=name], .pm-video-heading h1, h1")?.text()?.trim()
             ?: doc.selectFirst("meta[property=og:title]")?.attr("content")?.substringBefore(" - RedeCanais")?.trim()
-            ?: "Sem Título"
+            ?: return null
 
-        val descContainer: Element? = doc.selectFirst("div.pm-category-description")
+        val descContainer: Element? = doc.selectFirst("div[itemprop=description], div.pm-category-description")
         val descImgSrc: String? = descContainer?.selectFirst("p img, img")?.attr("src")
         val ogImage: String? = doc.selectFirst("meta[property=og:image]")?.attr("content")
         val imgSrc: String? = doc.selectFirst(".pm-video-poster img, #video-wrapper img")?.attr("src")
         val poster: String? = fixUrlNull(descImgSrc ?: ogImage ?: imgSrc)
 
-        val descEl: Element? = doc.selectFirst("div.pm-video-description, div[itemprop=description], meta[name=description]")
-        val plot: String? = if (descEl == null) {
-            null
-        } else if (descEl.tagName().equals("meta", ignoreCase = true)) {
-            descEl.attr("content").trim()
-        } else {
-            descEl.text().trim()
-        }
+        val metaDesc: String? = doc.selectFirst("meta[name=description]")?.attr("content")?.trim()
+        val plot: String? = doc.selectFirst("div.pm-video-description")?.text()?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?: metaDesc
 
-        // Extrai episódios da lista em div.pm-category-description respeitando as temporadas
         val episodes = mutableListOf<Episode>()
         if (descContainer != null) {
             var currentSeason = 1
@@ -162,22 +158,13 @@ class ExampleProvider : MainAPI() {
                         if (epUrl.contains("lista-de-episodios", ignoreCase = true)) continue
 
                         epCounter++
-                        val prevText = node.previousSibling()?.toString()
-                            ?.replace(Regex("<[^>]*>"), "")
-                            ?.trim()
-                            .orEmpty()
-
                         val epNumFromHref = Regex("""episodio-(\d+)""", RegexOption.IGNORE_CASE)
                             .find(rawHref)?.groupValues?.getOrNull(1)?.toIntOrNull()
                         val epNum = epNumFromHref ?: epCounter
 
-                        val epLabel = prevText.removeSuffix("-").trim()
-                            .takeIf { it.isNotBlank() }
-                            ?: "Episódio ${epNum.toString().padStart(2, '0')}"
-
                         episodes.add(
                             newEpisode(epUrl) {
-                                this.name = epLabel
+                                this.name = "Episódio ${epNum.toString().padStart(2, '0')}"
                                 this.season = currentSeason
                                 this.episode = epNum
                                 this.posterUrl = poster
@@ -209,58 +196,69 @@ class ExampleProvider : MainAPI() {
         callback: (ExtractorLink) -> Unit
     ): Boolean {
         val pageUrl = fixUrl(data)
-        val doc = app.get(pageUrl).document
+        val pageResp = app.get(pageUrl)
+        val html = pageResp.text
+        val doc = pageResp.document
 
-        val rawIframeSrc: String? = doc.selectFirst("iframe[name=Player], iframe[src*=/player3/], iframe[src*=player]")
-            ?.attr("src")
-        val iframeSrc: String? = fixUrlNull(rawIframeSrc)
-        if (iframeSrc.isNullOrBlank()) return false
+        val embedPath: String? = Regex("""embed_url\s*:\s*["']([^"']+)["']""").find(html)?.groupValues?.getOrNull(1)
+            ?: doc.selectFirst("iframe[name=Player], iframe[src*=/x/v/], iframe[src*=/player3/], iframe[src*=embed]")
+                ?.attr("src")
 
-        val playerHeaders = mapOf(
+        val embedUrl = fixUrlNull(embedPath) ?: return false
+
+        val headers = mapOf(
             "Referer" to pageUrl,
             "Origin" to mainUrl,
-            "X-Requested-With" to "XMLHttpRequest"
+            "User-Agent" to "Mozilla/5.0 (Linux; Android 10; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
         )
 
-        val playerHtml: String = app.get(iframeSrc, headers = playerHeaders).text
-
+        val embedText = app.get(embedUrl, headers = headers).text
         val directMediaRegex = Regex("""https?://[^\s"'<>]+?\.(?:mp4|m3u8)(?:\?[^\s"'<>]*)?""", RegexOption.IGNORE_CASE)
-        directMediaRegex.findAll(playerHtml).forEach { match ->
+
+        var found = false
+        directMediaRegex.findAll(embedText).forEach { match ->
             val mediaUrl = match.value.replace("\\/", "/")
+            found = true
             callback.invoke(
                 newExtractorLink(
                     source = name,
                     name = "$name Direct",
                     url = mediaUrl
                 ) {
-                    this.referer = iframeSrc
+                    this.referer = embedUrl
                     this.quality = Qualities.Unknown.value
                 }
             )
         }
 
-        val vid: String? = Regex("""[?&](?:vid|id)=([^&"']+)""").find(iframeSrc)?.groupValues?.getOrNull(1)
-            ?: Regex("""(?:vid|video_id|data-id)\s*[:=]\s*["']([^"']+)["']""").find(playerHtml)?.groupValues?.getOrNull(1)
+        // Segue possíveis tokens /x/v/<token> ou /x/api/play/<token> encontrados no embed
+        val xPaths = Regex("""(?:/x/(?:v|api/play|leg)/[A-Za-z0-9_\-]+|https?://[^"'<\s]+/x/(?:v|api/play|leg)/[A-Za-z0-9_\-]+)""")
+            .findAll(embedText)
+            .mapNotNull { fixUrlNull(it.value) }
+            .distinct()
 
-        if (!vid.isNullOrBlank()) {
-            val resolveUrl = "$mainUrl/player3/server.php?action=resolve&vid=$vid"
-            val resolveText: String = app.get(resolveUrl, headers = playerHeaders + ("Referer" to iframeSrc)).text
-
-            directMediaRegex.findAll(resolveText).forEach { match ->
-                val resolvedMedia = match.value.replace("\\/", "/")
+        for (xUrl in xPaths) {
+            if (xUrl.contains("/x/leg/")) {
+                subtitleCallback.invoke(SubtitleFile("Português", xUrl))
+                continue
+            }
+            val xResp = app.get(xUrl, headers = headers + ("Referer" to embedUrl)).text
+            directMediaRegex.findAll(xResp).forEach { match ->
+                val mediaUrl = match.value.replace("\\/", "/")
+                found = true
                 callback.invoke(
                     newExtractorLink(
                         source = name,
-                        name = "$name Server",
-                        url = resolvedMedia
+                        name = "$name Stream",
+                        url = mediaUrl
                     ) {
-                        this.referer = iframeSrc
+                        this.referer = xUrl
                         this.quality = Qualities.Unknown.value
                     }
                 )
             }
         }
 
-        return true
+        return found
     }
 }
