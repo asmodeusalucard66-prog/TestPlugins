@@ -133,7 +133,7 @@ class MeusAnimesProvider : MainAPI() {
         }
     }
 
-    private fun isBrokenBloggerEmbed(url: String): Boolean =
+    private fun isBloggerVideoG(url: String): Boolean =
         url.contains("blogger.com/video.g", ignoreCase = true)
 
     private fun isHlsSegment(url: String): Boolean =
@@ -144,7 +144,7 @@ class MeusAnimesProvider : MainAPI() {
             .containsMatchIn(url)
 
     private fun isDirectVideoUrl(url: String): Boolean {
-        if (isBrokenBloggerEmbed(url) || isHlsSegment(url)) return false
+        if (isBloggerVideoG(url) || isHlsSegment(url)) return false
         return isRumbleMp4(url) ||
             Regex("""\.(?:mp4|m3u8)(?:[?#&]|$)""", RegexOption.IGNORE_CASE).containsMatchIn(url) ||
             url.contains("googlevideo.com/videoplayback", ignoreCase = true)
@@ -198,7 +198,7 @@ class MeusAnimesProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val response = runCatching { app.get(data, headers = baseHeaders, timeout = 15) }.getOrNull() ?: return false
+        val response = runCatching { app.get(data, headers = baseHeaders, timeout = 8) }.getOrNull() ?: return false
         val html = response.text
         val document = response.document
 
@@ -206,7 +206,7 @@ class MeusAnimesProvider : MainAPI() {
         val candidates = linkedSetOf<String>()
 
         val options = document.select("ul#playeroptionsul li.dooplay_player_option, ul.playeroptions li, [data-post][data-nume]")
-        for (opt in options) {
+        for (opt in options.take(6)) {
             val post = opt.attr("data-post").trim()
             val nume = opt.attr("data-nume").trim()
             val type = opt.attr("data-type").trim().ifBlank { "movie" }
@@ -225,7 +225,7 @@ class MeusAnimesProvider : MainAPI() {
                         "Referer" to data,
                         "X-Requested-With" to "XMLHttpRequest"
                     ),
-                    timeout = 10
+                    timeout = 6
                 ).text
             }.getOrNull().orEmpty()
 
@@ -237,12 +237,12 @@ class MeusAnimesProvider : MainAPI() {
         }
 
         Regex(
-            """https?://[^\s"'<>\\]+(?:meusdoramas\.club/[^\s"'<>\\]+|cdn\.rumble\.cloud[^\s"'<>\\]+|[^\s"'<>\\]+\.(?:mp4|m3u8)[^\s"'<>\\]*)""",
+            """https?://[^\s"'<>\\]+(?:meusdoramas\.club/[^\s"'<>\\]+|cdn\.rumble\.cloud[^\s"'<>\\]+|blogger\.com/video\.g\?[^\s"'<>\\]+|[^\s"'<>\\]+\.(?:mp4|m3u8)[^\s"'<>\\]*)""",
             RegexOption.IGNORE_CASE
         )
             .findAll(html)
             .mapNotNull { cleanUrl(it.value) }
-            .filterNot { isBrokenBloggerEmbed(it) || isHlsSegment(it) }
+            .filterNot { isHlsSegment(it) }
             .forEach { candidates.add(it) }
 
         val orderedCandidates = candidates.sortedByDescending {
@@ -253,10 +253,11 @@ class MeusAnimesProvider : MainAPI() {
             }
         }
 
-        for (rawCandidate in orderedCandidates.take(15)) {
+        for (rawCandidate in orderedCandidates.take(6)) {
             val startUrl = cleanUrl(rawCandidate) ?: continue
-            if (isBrokenBloggerEmbed(startUrl)) continue
-            resolveCandidate(startUrl, data, subtitleCallback, callback, emittedUrls)
+            if (resolveCandidate(startUrl, data, subtitleCallback, callback, emittedUrls) && emittedUrls.isNotEmpty()) {
+                return true
+            }
         }
 
         return emittedUrls.isNotEmpty()
@@ -272,13 +273,13 @@ class MeusAnimesProvider : MainAPI() {
         )
         keyRegex.findAll(payload).forEach { match ->
             cleanUrl(match.groupValues[1])?.let {
-                if (!isBrokenBloggerEmbed(it) && !isHlsSegment(it)) results.add(it)
+                if (!isHlsSegment(it)) results.add(it)
             }
         }
 
         Jsoup.parse(payload).select("iframe[src], video source[src], source[src]").forEach { el ->
             cleanUrl(el.attr("src"))?.let {
-                if (!isBrokenBloggerEmbed(it) && !isHlsSegment(it)) results.add(it)
+                if (!isHlsSegment(it)) results.add(it)
             }
         }
 
@@ -296,7 +297,6 @@ class MeusAnimesProvider : MainAPI() {
         val params = extractTmdbParams(embedUrl) ?: return false
         val (tmdb, season, episode) = params
         val effectiveReferer = embedUrl.ifBlank { "$mainUrl/" }
-        var foundAny = false
 
         for (host in doramasHosts) {
             val apiUrl = "$host/posts/get-video.php?episode_number=$episode&season_number=$season&tmdb=$tmdb"
@@ -305,16 +305,15 @@ class MeusAnimesProvider : MainAPI() {
                     url = apiUrl,
                     referer = effectiveReferer,
                     headers = baseHeaders + mapOf("X-Requested-With" to "XMLHttpRequest"),
-                    timeout = 10
+                    timeout = 6
                 ).text
             }.getOrNull().orEmpty()
 
             if (body.isBlank()) continue
 
-            val directFromBody = extractMediaUrlsFromText(body)
-            for (stream in directFromBody) {
+            for (stream in extractMediaUrlsFromText(body)) {
                 if (emitVideoLink(stream, apiUrl, callback, emittedUrls)) {
-                    foundAny = true
+                    return true
                 }
             }
 
@@ -327,8 +326,7 @@ class MeusAnimesProvider : MainAPI() {
                 .findAll(body)
                 .mapNotNull { cleanUrl(it.value) }
                 .filterNot {
-                    isBrokenBloggerEmbed(it) ||
-                        isHlsSegment(it) ||
+                    isHlsSegment(it) ||
                         it.endsWith(".js", true) ||
                         it.endsWith(".css", true) ||
                         it.endsWith(".svg", true) ||
@@ -338,57 +336,33 @@ class MeusAnimesProvider : MainAPI() {
                 .toList()
 
             val targets = buildList {
-                jsonVideoUrl?.let { if (!isBrokenBloggerEmbed(it)) add(it) }
+                jsonVideoUrl?.let { add(it) }
                 addAll(extraUrls)
             }.distinct()
 
             for (targetUrl in targets) {
-                if (resolveEmbedPage(targetUrl, apiUrl, subtitleCallback, callback, emittedUrls)) {
-                    foundAny = true
+                if (targetUrl.contains("blogger.com", ignoreCase = true)) {
+                    val bHtml = runCatching {
+                        app.get(targetUrl, referer = apiUrl, headers = baseHeaders, timeout = 6).text
+                    }.getOrNull().orEmpty()
+                    if (emitBloggerStreamsFromHtml(bHtml, targetUrl, callback, emittedUrls)) {
+                        return true
+                    }
+                    continue
                 }
-            }
-        }
-        return foundAny
-    }
 
-    private suspend fun resolveEmbedPage(
-        targetUrl: String,
-        referer: String,
-        subtitleCallback: (SubtitleFile) -> Unit,
-        callback: (ExtractorLink) -> Unit,
-        emittedUrls: MutableSet<String>
-    ): Boolean {
-        if (isBrokenBloggerEmbed(targetUrl)) return false
-
-        if (isDirectVideoUrl(targetUrl)) {
-            return emitVideoLink(targetUrl, referer, callback, emittedUrls)
-        }
-
-        if (targetUrl.contains("blogger.com", ignoreCase = true)) {
-            val bHtml = runCatching {
-                app.get(targetUrl, referer = referer, headers = baseHeaders, timeout = 10).text
-            }.getOrNull().orEmpty()
-            return emitBloggerStreamsFromHtml(bHtml, targetUrl, callback, emittedUrls)
-        }
-
-        val embedHtml = runCatching {
-            app.get(targetUrl, referer = referer, headers = baseHeaders, timeout = 12).text
-        }.getOrNull().orEmpty()
-
-        if (embedHtml.isNotBlank()) {
-            val directStreams = extractMediaUrlsFromText(embedHtml)
-            if (directStreams.isNotEmpty()) {
-                var emitted = false
-                for (stream in directStreams) {
-                    if (emitVideoLink(stream, targetUrl, callback, emittedUrls)) {
-                        emitted = true
+                for (stream in extractMediaUrlsFromText(targetUrl)) {
+                    if (emitVideoLink(stream, apiUrl, callback, emittedUrls)) {
+                        return true
                     }
                 }
-                if (emitted) return true
+
+                if (loadExtractor(targetUrl, apiUrl, subtitleCallback, callback)) {
+                    return true
+                }
             }
         }
-
-        return resolveCandidate(targetUrl, referer, subtitleCallback, callback, emittedUrls)
+        return false
     }
 
     private suspend fun resolveCandidate(
@@ -398,15 +372,12 @@ class MeusAnimesProvider : MainAPI() {
         callback: (ExtractorLink) -> Unit,
         emittedUrls: MutableSet<String>
     ): Boolean {
-        if (isBrokenBloggerEmbed(startUrl)) return false
-
         var currentUrl = startUrl
         var currentReferer = initialReferer
-        var emittedAny = false
 
         if (currentUrl.contains("meusdoramas.club", ignoreCase = true) && extractTmdbParams(currentUrl) != null) {
             if (resolveMeusDoramas(currentUrl, subtitleCallback, callback, emittedUrls)) {
-                emittedAny = true
+                return true
             }
         }
 
@@ -414,29 +385,23 @@ class MeusAnimesProvider : MainAPI() {
             return emitVideoLink(currentUrl, currentReferer, callback, emittedUrls)
         }
 
-        for (step in 0..5) {
-            if (isBrokenBloggerEmbed(currentUrl)) break
-
+        for (step in 0..2) {
             val res = runCatching {
                 app.get(
                     url = currentUrl,
                     referer = currentReferer,
                     headers = baseHeaders,
-                    allowRedirects = false
+                    allowRedirects = false,
+                    timeout = 6
                 )
             }.getOrNull() ?: break
 
             val location = res.headers["Location"] ?: res.headers["location"]
             if (!location.isNullOrBlank()) {
-                val nextLoc = cleanUrl(location) ?: fixUrl(location)
-                if (isBrokenBloggerEmbed(nextLoc)) break
                 currentReferer = currentUrl
-                currentUrl = nextLoc
+                currentUrl = cleanUrl(location) ?: fixUrl(location)
                 if (isDirectVideoUrl(currentUrl)) {
-                    if (emitVideoLink(currentUrl, currentReferer, callback, emittedUrls)) {
-                        emittedAny = true
-                    }
-                    break
+                    return emitVideoLink(currentUrl, currentReferer, callback, emittedUrls)
                 }
                 continue
             }
@@ -444,34 +409,31 @@ class MeusAnimesProvider : MainAPI() {
             val body = res.text
             if (body.isBlank()) break
 
-            val parsedDoc = Jsoup.parse(body, currentUrl)
-            val sourceTagUrl = parsedDoc.selectFirst("video source[src], source[src]")
-                ?.attr("src")
-                ?.let { cleanUrl(it) }
-            if (!sourceTagUrl.isNullOrBlank() && isDirectVideoUrl(sourceTagUrl)) {
-                if (emitVideoLink(sourceTagUrl, currentUrl, callback, emittedUrls)) {
-                    emittedAny = true
+            if (currentUrl.contains("blogger.com", ignoreCase = true)) {
+                if (emitBloggerStreamsFromHtml(body, currentUrl, callback, emittedUrls)) {
+                    return true
                 }
+                break
             }
 
             val directStreams = extractMediaUrlsFromText(body)
             if (directStreams.isNotEmpty()) {
                 for (stream in directStreams) {
                     if (emitVideoLink(stream, currentUrl, callback, emittedUrls)) {
-                        emittedAny = true
+                        return true
                     }
                 }
-                if (emittedAny) return true
             }
 
-            if (currentUrl.contains("blogger.com", ignoreCase = true)) {
-                if (emitBloggerStreamsFromHtml(body, currentUrl, callback, emittedUrls)) {
-                    return true
+            val nextIframe = Jsoup.parse(body, currentUrl)
+                .selectFirst("iframe[src], video source[src], source[src]")
+                ?.attr("src")
+                ?.let { cleanUrl(it) }
+
+            if (!nextIframe.isNullOrBlank() && nextIframe != currentUrl) {
+                if (isDirectVideoUrl(nextIframe)) {
+                    return emitVideoLink(nextIframe, currentUrl, callback, emittedUrls)
                 }
-            }
-
-            val nextIframe = parsedDoc.selectFirst("iframe[src]")?.attr("src")?.let { cleanUrl(it) }
-            if (!nextIframe.isNullOrBlank() && nextIframe != currentUrl && !isBrokenBloggerEmbed(nextIframe)) {
                 currentReferer = currentUrl
                 currentUrl = nextIframe
             } else {
@@ -479,7 +441,7 @@ class MeusAnimesProvider : MainAPI() {
             }
         }
 
-        if (emittedAny) return true
+        if (isBloggerVideoG(currentUrl)) return false
         return loadExtractor(currentUrl, currentReferer, subtitleCallback, callback)
     }
 
@@ -496,6 +458,7 @@ class MeusAnimesProvider : MainAPI() {
         val isRumble = isRumbleMp4(clean)
         val quality = detectQuality(clean)
         val ua = baseHeaders["User-Agent"] ?: ""
+        val origin = Regex("""^(https?://[^/]+)""").find(referer)?.groupValues?.get(1) ?: mainUrl
 
         val label = when {
             isRumble -> "${this.name} Rumble MP4"
@@ -512,7 +475,11 @@ class MeusAnimesProvider : MainAPI() {
             ) {
                 this.referer = referer
                 this.quality = quality
-                this.headers = mapOf("User-Agent" to ua)
+                this.headers = mapOf(
+                    "User-Agent" to ua,
+                    "Referer" to referer,
+                    "Origin" to origin
+                )
             }
         )
         return true
@@ -533,7 +500,7 @@ class MeusAnimesProvider : MainAPI() {
             var emitted = false
             streamMatches.forEach { match ->
                 val videoUrl = cleanUrl(match.groupValues[1]) ?: return@forEach
-                if (isBrokenBloggerEmbed(videoUrl) || !emittedUrls.add(videoUrl)) return@forEach
+                if (isBloggerVideoG(videoUrl) || !emittedUrls.add(videoUrl)) return@forEach
                 val formatId = match.groupValues[2].toIntOrNull()
                 callback.invoke(
                     newExtractorLink(
@@ -558,7 +525,7 @@ class MeusAnimesProvider : MainAPI() {
             ?.let { cleanUrl(it) }
             ?: return false
 
-        if (isBrokenBloggerEmbed(fallbackUrl) || !emittedUrls.add(fallbackUrl)) return false
+        if (isBloggerVideoG(fallbackUrl) || !emittedUrls.add(fallbackUrl)) return false
 
         callback.invoke(
             newExtractorLink(
