@@ -166,12 +166,21 @@ class TokyvideoProvider : MainAPI() {
         }
     }
 
-    private suspend fun fetchPlayerflixEmbeds(episodeUrl: String, htmlText: String): List<String> {
+    private suspend fun fetchPlayerflixEmbeds(
+        episodeUrl: String,
+        htmlText: String,
+        discoveredUrls: List<String>
+    ): List<String> {
         val embeds = mutableListOf<String>()
+        val combinedText = buildString {
+            append(episodeUrl)
+            append(" ")
+            append(htmlText)
+            discoveredUrls.forEach { append(" ").append(it) }
+        }
 
-        // Procura URLs do playerflix.ink/serie/{id}/{season}/{episode}
-        val serieMatch = Regex("""playerflix\.ink/serie/(\d+)/(\d+)/(\d+)""")
-            .find("$episodeUrl $htmlText")
+        val serieMatch = Regex("""(?:playerflix\.ink|myembed\.biz)/serie/(\d+)/(\d+)/(\d+)""")
+            .find(combinedText)
 
         if (serieMatch != null) {
             val (id, season, episode) = serieMatch.destructured
@@ -184,11 +193,12 @@ class TokyvideoProvider : MainAPI() {
                     headers = mapOf(
                         "User-Agent" to mobileUserAgent,
                         "Referer" to referer,
+                        "Origin" to playerflixBaseUrl,
                         "X-Requested-With" to "XMLHttpRequest"
                     )
                 ).text
 
-                Regex("""https?://[^\s"'<>\\]+blogger\.com/video\.g\?token=[a-zA-Z0-9_\-]+""")
+                Regex("""https?://[^\s"'<>\\]*blogger\.com/video\.g[^\s"'<>\\]*""", RegexOption.IGNORE_CASE)
                     .findAll(extractor.cleanEscapedText(resp))
                     .forEach { embeds.add(extractor.cleanEscapedText(it.value)) }
             } catch (_: Exception) {
@@ -212,28 +222,28 @@ class TokyvideoProvider : MainAPI() {
         var found = false
 
         val candidateEmbeds = mutableListOf<Pair<String, String>>()
+        val discoveredUrls = mutableListOf<String>()
 
-        // 1. Embeds vindos do Ajax.php do Playerflix (quando disponível)
-        fetchPlayerflixEmbeds(data, rawHtml).forEach { bUrl ->
-            if (!isBlocked(bUrl)) candidateEmbeds.add(bUrl to "$playerflixBaseUrl/")
-        }
-
-        // 2. Iframes diretos já presentes na página do episódio
+        // 1. Iframes e parâmetros decodificados na página do episódio
         document.select("#dooplay_player_content iframe, div.pframe iframe, iframe[src]").forEach { iframe ->
             val src = fixUrlNull(iframe.attr("src")) ?: return@forEach
+            discoveredUrls.add(src)
             if (!isBlocked(src)) {
                 candidateEmbeds.add(src to data)
-                val decodedParam = Regex("""[?&](?:video_url|url|src)=([^&"'<>\s]+)""", RegexOption.IGNORE_CASE)
-                    .find(src)?.groupValues?.getOrNull(1)
-                    ?.let { decodeMaybeBase64OrUrl(it) }
-                    ?.let { fixUrlNull(it) }
-                if (!decodedParam.isNullOrBlank() && !isBlocked(decodedParam)) {
+            }
+            val decodedParam = Regex("""[?&](?:video_url|url|src)=([^&"'<>\s]+)""", RegexOption.IGNORE_CASE)
+                .find(src)?.groupValues?.getOrNull(1)
+                ?.let { decodeMaybeBase64OrUrl(it) }
+                ?.let { fixUrlNull(it) }
+            if (!decodedParam.isNullOrBlank()) {
+                discoveredUrls.add(decodedParam)
+                if (!isBlocked(decodedParam)) {
                     candidateEmbeds.add(decodedParam to src)
                 }
             }
         }
 
-        // 3. Fallback via admin-ajax.php caso não haja iframe direto
+        // 2. Fallback via admin-ajax.php caso não haja iframe direto
         if (candidateEmbeds.isEmpty()) {
             val postId = document.selectFirst("#player-option-1")?.attr("data-post")
             val nume = document.selectFirst("#player-option-1")?.attr("data-nume") ?: "1"
@@ -251,9 +261,15 @@ class TokyvideoProvider : MainAPI() {
                 ).text
                 Regex("""https?://[^"'\s\\]+""").findAll(ajaxResp).forEach { match ->
                     val candidate = extractor.cleanEscapedText(match.value)
+                    discoveredUrls.add(candidate)
                     if (!isBlocked(candidate)) candidateEmbeds.add(candidate to data)
                 }
             }
+        }
+
+        // 3. Embeds vindos do Ajax.php do Playerflix (usando id/season/episode achados na página ou iframe)
+        fetchPlayerflixEmbeds(data, rawHtml, discoveredUrls).forEach { bUrl ->
+            if (!isBlocked(bUrl)) candidateEmbeds.add(bUrl to "$playerflixBaseUrl/")
         }
 
         val queue = ArrayDeque(candidateEmbeds.distinctBy { it.first })
@@ -266,7 +282,6 @@ class TokyvideoProvider : MainAPI() {
             idx++
             val label = "$name Player $idx"
 
-            // Se for embed do Blogger (video.g?token=...), resolve direto no Extractor
             if (cleanedEmbed.contains("blogger.com/video.g", ignoreCase = true)) {
                 if (extractor.extractFromBlogger(cleanedEmbed, refUrl, name, label, emitted, callback)) {
                     found = true
@@ -275,9 +290,18 @@ class TokyvideoProvider : MainAPI() {
             }
 
             try {
-                val embedHtml = app.get(cleanedEmbed, headers = defaultHeaders + mapOf("Referer" to refUrl)).text
+                val embedResp = app.get(cleanedEmbed, headers = defaultHeaders + mapOf("Referer" to refUrl))
+                val embedHtml = embedResp.text
 
-                // Procura links do Blogger dentro do HTML do embed
+                // Se este embed aponta para /serie/{id}/{season}/{episode}, tenta buscar no Ajax.php também
+                fetchPlayerflixEmbeds(cleanedEmbed, embedHtml, discoveredUrls).forEach { bUrl ->
+                    if (!isBlocked(bUrl) && visitedEmbeds.add(bUrl)) {
+                        if (extractor.extractFromBlogger(bUrl, cleanedEmbed, name, label, emitted, callback)) {
+                            found = true
+                        }
+                    }
+                }
+
                 Regex("""https?://[^\s"'<>\\]*blogger\.com/video\.g[^\s"'<>\\]*""", RegexOption.IGNORE_CASE)
                     .findAll(extractor.cleanEscapedText(embedHtml))
                     .forEach { m ->
@@ -287,7 +311,6 @@ class TokyvideoProvider : MainAPI() {
                         }
                     }
 
-                // Procura links diretos videoplayback / mp4 / m3u8
                 extractor.extractVideoPlaybackUrls(embedHtml).forEach { streamUrl ->
                     if (emitted.add(streamUrl)) {
                         val linkType = if (streamUrl.contains(".m3u8", ignoreCase = true)) {
@@ -310,7 +333,6 @@ class TokyvideoProvider : MainAPI() {
                     }
                 }
 
-                // Procura iframes aninhados
                 Regex("""<iframe[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
                     .findAll(embedHtml)
                     .mapNotNull { fixUrlNull(it.groupValues[1]) }
