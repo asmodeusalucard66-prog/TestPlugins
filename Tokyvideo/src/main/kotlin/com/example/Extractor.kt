@@ -173,7 +173,7 @@ class Extractor(
             )
 
             val body = mapOf(
-                "f.req" to "%5B%5B%5B%22WcwnYd%22%2C%22%5B%5C%22$token%5C%22%2C%5C%22%5C%22%2C0%5D%22%2Cnull%2C%22generic%22%5D%5D%5D"
+                "f.req" to """[[["WcwnYd","[\"$token\",\"\",0]",null,"generic"]]]"""
             )
 
             val respText = app.post(url = apiUrl, headers = headers, data = body).text
