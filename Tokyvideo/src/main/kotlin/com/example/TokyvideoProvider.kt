@@ -166,6 +166,76 @@ class TokyvideoProvider : MainAPI() {
         }
     }
 
+    private suspend fun unwrapProtectors(startUrl: String, initialReferer: String): Pair<String, String> {
+        var currentUrl = startUrl
+        var currentRef = initialReferer
+
+        for (hop in 0..5) {
+            val resp = try {
+                app.get(
+                    currentUrl,
+                    headers = defaultHeaders + mapOf("Referer" to currentRef),
+                    allowRedirects = false
+                )
+            } catch (_: Exception) {
+                break
+            }
+
+            val location = resp.headers["Location"] ?: resp.headers["location"]
+            if (!location.isNullOrBlank()) {
+                currentRef = currentUrl
+                currentUrl = fixUrl(location)
+                continue
+            }
+
+            val html = resp.text
+
+            if (currentUrl.contains("playerflix", true) ||
+                currentUrl.contains("myembed", true) ||
+                currentUrl.contains("blogger.com", true)
+            ) {
+                return currentUrl to currentRef
+            }
+
+            val jsRedirect = Regex(
+                """(?:window\.)?location(?:\.href|\.replace)?\s*(?:=|\()\s*["']([^"']+)["']""",
+                RegexOption.IGNORE_CASE
+            ).find(html)?.groupValues?.getOrNull(1)
+
+            if (!jsRedirect.isNullOrBlank() && !jsRedirect.startsWith("#")) {
+                currentRef = currentUrl
+                currentUrl = fixUrl(jsRedirect)
+                continue
+            }
+
+            val metaRedirect = Regex(
+                """http-equiv=["']refresh["'][^>]+url=([^"'>\s]+)""",
+                RegexOption.IGNORE_CASE
+            ).find(html)?.groupValues?.getOrNull(1)
+
+            if (!metaRedirect.isNullOrBlank()) {
+                currentRef = currentUrl
+                currentUrl = fixUrl(metaRedirect)
+                continue
+            }
+
+            val encodedLink = Regex("""[?&](?:url|link|go|to|r|u|d)=([A-Za-z0-9+/=_%-]+)""")
+                .find(html)?.groupValues?.getOrNull(1)
+            if (!encodedLink.isNullOrBlank()) {
+                val decoded = decodeMaybeBase64OrUrl(encodedLink)
+                if (decoded.startsWith("http") && !isBlocked(decoded)) {
+                    currentRef = currentUrl
+                    currentUrl = decoded
+                    continue
+                }
+            }
+
+            break
+        }
+
+        return currentUrl to currentRef
+    }
+
     private suspend fun fetchPlayerflixEmbeds(
         episodeUrl: String,
         htmlText: String,
@@ -184,15 +254,55 @@ class TokyvideoProvider : MainAPI() {
 
         if (serieMatch != null) {
             val (id, season, episode) = serieMatch.destructured
+            val playerPageUrl = "$playerflixBaseUrl/serie/$id/$season/$episode"
             val ajaxUrl = "$playerflixBaseUrl/inc/Ajax.php?type=tv&id=$id&season=$season&episode=$episode"
-            val referer = "$playerflixBaseUrl/serie/$id/$season/$episode"
 
             try {
+                // 1. Inicializa a sessão/cookies na página do playerflix.ink
+                runCatching {
+                    app.get(
+                        playerPageUrl,
+                        headers = defaultHeaders + mapOf("Referer" to "https://myembed.biz")
+                    )
+                }
+
+                // 2. Chama o Ajax.php com os headers completos
                 val resp = app.get(
                     ajaxUrl,
-                    headers = mapOf(
-                        "User-Agent" to mobileUserAgent,
-                        "Referer" to referer,
+                    headers = defaultHeaders + mapOf(
+                        "Referer" to playerPageUrl,
+                        "Origin" to playerflixBaseUrl,
+                        "X-Requested-With" to "XMLHttpRequest"
+                    )
+                ).text
+
+                Regex("""https?://[^\s"'<>\\]*blogger\.com/video\.g[^\s"'<>\\]*""", RegexOption.IGNORE_CASE)
+                    .findAll(extractor.cleanEscapedText(resp))
+                    .forEach { embeds.add(extractor.cleanEscapedText(it.value)) }
+            } catch (_: Exception) {
+            }
+        }
+
+        val filmeMatch = Regex("""(?:playerflix\.ink|myembed\.biz)/filme/(\d+)""")
+            .find(combinedText)
+
+        if (filmeMatch != null) {
+            val (id) = filmeMatch.destructured
+            val playerPageUrl = "$playerflixBaseUrl/filme/$id"
+            val ajaxUrl = "$playerflixBaseUrl/inc/Ajax.php?type=movie&id=$id"
+
+            try {
+                runCatching {
+                    app.get(
+                        playerPageUrl,
+                        headers = defaultHeaders + mapOf("Referer" to "https://myembed.biz")
+                    )
+                }
+
+                val resp = app.get(
+                    ajaxUrl,
+                    headers = defaultHeaders + mapOf(
+                        "Referer" to playerPageUrl,
                         "Origin" to playerflixBaseUrl,
                         "X-Requested-With" to "XMLHttpRequest"
                     )
@@ -224,7 +334,6 @@ class TokyvideoProvider : MainAPI() {
         val candidateEmbeds = mutableListOf<Pair<String, String>>()
         val discoveredUrls = mutableListOf<String>()
 
-        // 1. Iframes e parâmetros decodificados na página do episódio
         document.select("#dooplay_player_content iframe, div.pframe iframe, iframe[src]").forEach { iframe ->
             val src = fixUrlNull(iframe.attr("src")) ?: return@forEach
             discoveredUrls.add(src)
@@ -243,7 +352,6 @@ class TokyvideoProvider : MainAPI() {
             }
         }
 
-        // 2. Fallback via admin-ajax.php caso não haja iframe direto
         if (candidateEmbeds.isEmpty()) {
             val postId = document.selectFirst("#player-option-1")?.attr("data-post")
             val nume = document.selectFirst("#player-option-1")?.attr("data-nume") ?: "1"
@@ -267,7 +375,6 @@ class TokyvideoProvider : MainAPI() {
             }
         }
 
-        // 3. Embeds vindos do Ajax.php do Playerflix (usando id/season/episode achados na página ou iframe)
         fetchPlayerflixEmbeds(data, rawHtml, discoveredUrls).forEach { bUrl ->
             if (!isBlocked(bUrl)) candidateEmbeds.add(bUrl to "$playerflixBaseUrl/")
         }
@@ -276,8 +383,12 @@ class TokyvideoProvider : MainAPI() {
         var idx = 0
 
         while (queue.isNotEmpty()) {
-            val (embedUrl, refUrl) = queue.removeFirst()
-            val cleanedEmbed = extractor.cleanEscapedText(embedUrl)
+            val (rawEmbedUrl, rawRefUrl) = queue.removeFirst()
+            val (unwrappedUrl, refUrl) = unwrapProtectors(
+                extractor.cleanEscapedText(rawEmbedUrl),
+                rawRefUrl
+            )
+            val cleanedEmbed = extractor.cleanEscapedText(unwrappedUrl)
             if (!visitedEmbeds.add(cleanedEmbed) || isBlocked(cleanedEmbed)) continue
             idx++
             val label = "$name Player $idx"
@@ -293,7 +404,6 @@ class TokyvideoProvider : MainAPI() {
                 val embedResp = app.get(cleanedEmbed, headers = defaultHeaders + mapOf("Referer" to refUrl))
                 val embedHtml = embedResp.text
 
-                // Se este embed aponta para /serie/{id}/{season}/{episode}, tenta buscar no Ajax.php também
                 fetchPlayerflixEmbeds(cleanedEmbed, embedHtml, discoveredUrls).forEach { bUrl ->
                     if (!isBlocked(bUrl) && visitedEmbeds.add(bUrl)) {
                         if (extractor.extractFromBlogger(bUrl, cleanedEmbed, name, label, emitted, callback)) {
@@ -318,6 +428,14 @@ class TokyvideoProvider : MainAPI() {
                         } else {
                             ExtractorLinkType.VIDEO
                         }
+                        val finalReferer = if (
+                            streamUrl.contains("googlevideo.com", ignoreCase = true) ||
+                            streamUrl.contains("blogger.com", ignoreCase = true)
+                        ) {
+                            "https://blogger.com"
+                        } else {
+                            cleanedEmbed
+                        }
                         callback.invoke(
                             newExtractorLink(
                                 source = name,
@@ -325,8 +443,8 @@ class TokyvideoProvider : MainAPI() {
                                 url = streamUrl,
                                 type = linkType
                             ) {
-                                this.referer = cleanedEmbed
-                                this.headers = defaultHeaders + mapOf("Referer" to cleanedEmbed)
+                                this.referer = finalReferer
+                                this.headers = defaultHeaders + mapOf("Referer" to finalReferer)
                             }
                         )
                         found = true
