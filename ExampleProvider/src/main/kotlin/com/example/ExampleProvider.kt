@@ -167,53 +167,43 @@ class ExampleProvider : MainAPI() {
                 var currentSeason = 1
                 var epCounter = 0
 
-                val bodyNodes = descContainer.selectFirst("p")?.childNodes() ?: descContainer.childNodes()
-                for (node in bodyNodes) {
-                    if (node is Element) {
-                        val nodeText = node.text().trim()
-                        val seasonMatch = Regex("""(\d+)[ªa°]?\s*Temporada""", RegexOption.IGNORE_CASE)
-                            .find(nodeText)
+                for (el in descContainer.allElements) {
+                    if (el == descContainer) continue
+
+                    if (el.children().isEmpty() || el.tagName() in setOf("p", "strong", "b", "span", "h2", "h3", "h4")) {
+                        val ownOrText = el.ownText().ifBlank { el.text() }.trim()
+                        val seasonMatch = Regex("""^(\d+)[ªa°]?\s*Temporada""", RegexOption.IGNORE_CASE)
+                            .find(ownOrText)
                         if (seasonMatch != null) {
                             seasonMatch.groupValues.getOrNull(1)?.toIntOrNull()?.let {
-                                currentSeason = it
+                                if (it != currentSeason) {
+                                    currentSeason = it
+                                    epCounter = 0
+                                }
                             }
                         }
+                    }
 
-                        val links = if (node.tagName().equals("a", ignoreCase = true)) {
-                            listOf(node)
-                        } else {
-                            node.select("a[href]")
-                        }
+                    if (el.tagName().equals("a", ignoreCase = true)) {
+                        val rawHref = el.attr("href")
+                        if (isInvalidUrl(rawHref)) continue
+                        val epUrl = fixUrlNull(rawHref) ?: continue
+                        if (epUrl.contains("lista-de-episodios", ignoreCase = true)) continue
 
-                        for (a in links) {
-                            val rawHref = a.attr("href")
-                            if (isInvalidUrl(rawHref)) continue
-                            val epUrl = fixUrlNull(rawHref) ?: continue
-                            if (epUrl.contains("lista-de-episodios", ignoreCase = true)) continue
+                        epCounter++
+                        val epNumFromHref = Regex("""episodio-(\d+)""", RegexOption.IGNORE_CASE)
+                            .find(rawHref)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                        val epNum = epNumFromHref ?: epCounter
+                        val epLabel = "Episódio ${epNum.toString().padStart(2, '0')}"
 
-                            epCounter++
-                            val prevText = node.previousSibling()?.toString()
-                                ?.replace(Regex("<[^>]*>"), "")
-                                ?.trim()
-                                .orEmpty()
-
-                            val epNumFromHref = Regex("""episodio-(\d+)""", RegexOption.IGNORE_CASE)
-                                .find(rawHref)?.groupValues?.getOrNull(1)?.toIntOrNull()
-                            val epNum = epNumFromHref ?: epCounter
-
-                            val epLabel = prevText.removeSuffix("-").trim()
-                                .takeIf { it.isNotBlank() }
-                                ?: "Episódio ${epNum.toString().padStart(2, '0')}"
-
-                            episodes.add(
-                                newEpisode(epUrl) {
-                                    this.name = epLabel
-                                    this.season = currentSeason
-                                    this.episode = epNum
-                                    this.posterUrl = poster
-                                }
-                            )
-                        }
+                        episodes.add(
+                            newEpisode(epUrl) {
+                                this.name = epLabel
+                                this.season = currentSeason
+                                this.episode = epNum
+                                this.posterUrl = poster
+                            }
+                        )
                     }
                 }
             }
