@@ -3,7 +3,9 @@ package com.example
 import android.util.Base64
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
+import com.lagradost.nicehttp.NiceResponse
 import java.net.URLDecoder
+import org.json.JSONObject
 import org.jsoup.nodes.Element
 
 class TokyvideoProvider : MainAPI() {
@@ -15,6 +17,7 @@ class TokyvideoProvider : MainAPI() {
     override val supportedTypes = setOf(TvType.Anime, TvType.AnimeMovie)
 
     private val playerflixBaseUrl = "https://playerflix.ink"
+    private val embedPlayer2MainUrl = "https://embedplayer2.xyz"
     private val mobileUserAgent =
         "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
 
@@ -192,6 +195,7 @@ class TokyvideoProvider : MainAPI() {
 
             if (currentUrl.contains("playerflix", true) ||
                 currentUrl.contains("myembed", true) ||
+                currentUrl.contains("embedplayer2", true) ||
                 currentUrl.contains("blogger.com", true)
             ) {
                 return currentUrl to currentRef
@@ -236,12 +240,61 @@ class TokyvideoProvider : MainAPI() {
         return currentUrl to currentRef
     }
 
+    private data class AjaxQueryParams(
+        val mediaType: String,
+        val mediaId: String,
+        val season: String,
+        val episode: String,
+        val pageUrl: String
+    )
+
+    private fun buildAjaxQueries(combinedText: String): List<AjaxQueryParams> {
+        val queries = linkedMapOf<String, AjaxQueryParams>()
+
+        val serieMatch = Regex("""(?:playerflix\.ink|playerflix\.link|myembed\.biz)/serie/([^/?#]+)/(\d+)/(\d+)""")
+            .findAll(combinedText)
+        serieMatch.forEach { m ->
+            val (id, s, ep) = m.destructured
+            val key = "tv:$id:$s:$ep"
+            queries.putIfAbsent(
+                key,
+                AjaxQueryParams("tv", id, s, ep, "$playerflixBaseUrl/serie/$id/$s/$ep")
+            )
+        }
+
+        val filmeMatch = Regex("""(?:playerflix\.ink|playerflix\.link|myembed\.biz)/filme/([^/?#]+)""")
+            .findAll(combinedText)
+        filmeMatch.forEach { m ->
+            val id = m.groupValues[1]
+            val key = "movie:$id:null:null"
+            queries.putIfAbsent(
+                key,
+                AjaxQueryParams("movie", id, "null", "null", "$playerflixBaseUrl/filme/$id")
+            )
+        }
+
+        val imdbMatches = Regex("""(tt\d+)""").findAll(combinedText).map { it.value }.distinct()
+        val sParam = Regex("""[?&]season=([^&"'\s]+)""").find(combinedText)?.groupValues?.getOrNull(1) ?: "null"
+        val epParam = Regex("""[?&]episode=([^&"'\s]+)""").find(combinedText)?.groupValues?.getOrNull(1) ?: "null"
+        val inferredType = if (sParam != "null" || epParam != "null") "tv" else "movie"
+
+        imdbMatches.forEach { ttId ->
+            val key = "$inferredType:$ttId:$sParam:$epParam"
+            queries.putIfAbsent(
+                key,
+                AjaxQueryParams(inferredType, ttId, sParam, epParam, "$playerflixBaseUrl/")
+            )
+        }
+
+        return queries.values.toList()
+    }
+
     private suspend fun fetchPlayerflixEmbeds(
         episodeUrl: String,
         htmlText: String,
         discoveredUrls: List<String>
     ): List<String> {
-        val embeds = mutableListOf<String>()
+        val embeds = linkedSetOf<String>()
         val combinedText = buildString {
             append(episodeUrl)
             append(" ")
@@ -249,73 +302,252 @@ class TokyvideoProvider : MainAPI() {
             discoveredUrls.forEach { append(" ").append(it) }
         }
 
-        val serieMatch = Regex("""(?:playerflix\.ink|myembed\.biz)/serie/(\d+)/(\d+)/(\d+)""")
-            .find(combinedText)
-
-        if (serieMatch != null) {
-            val (id, season, episode) = serieMatch.destructured
-            val playerPageUrl = "$playerflixBaseUrl/serie/$id/$season/$episode"
-            val ajaxUrl = "$playerflixBaseUrl/inc/Ajax.php?type=tv&id=$id&season=$season&episode=$episode"
-
-            try {
-                // 1. Inicializa a sessão/cookies na página do playerflix.ink
-                runCatching {
-                    app.get(
-                        playerPageUrl,
-                        headers = defaultHeaders + mapOf("Referer" to "https://myembed.biz")
-                    )
-                }
-
-                // 2. Chama o Ajax.php com os headers completos
-                val resp = app.get(
-                    ajaxUrl,
-                    headers = defaultHeaders + mapOf(
-                        "Referer" to playerPageUrl,
-                        "Origin" to playerflixBaseUrl,
-                        "X-Requested-With" to "XMLHttpRequest"
-                    )
-                ).text
-
-                Regex("""https?://[^\s"'<>\\]*blogger\.com/video\.g[^\s"'<>\\]*""", RegexOption.IGNORE_CASE)
-                    .findAll(extractor.cleanEscapedText(resp))
-                    .forEach { embeds.add(extractor.cleanEscapedText(it.value)) }
-            } catch (_: Exception) {
-            }
-        }
-
-        val filmeMatch = Regex("""(?:playerflix\.ink|myembed\.biz)/filme/(\d+)""")
-            .find(combinedText)
-
-        if (filmeMatch != null) {
-            val (id) = filmeMatch.destructured
-            val playerPageUrl = "$playerflixBaseUrl/filme/$id"
-            val ajaxUrl = "$playerflixBaseUrl/inc/Ajax.php?type=movie&id=$id"
+        for (q in buildAjaxQueries(combinedText)) {
+            val ajaxUrl =
+                "$playerflixBaseUrl/inc/Ajax.php?type=${q.mediaType}&id=${q.mediaId}&season=${q.season}&episode=${q.episode}"
 
             try {
                 runCatching {
                     app.get(
-                        playerPageUrl,
-                        headers = defaultHeaders + mapOf("Referer" to "https://myembed.biz")
+                        q.pageUrl,
+                        headers = defaultHeaders + mapOf("Referer" to "https://myembed.biz/")
                     )
                 }
 
                 val resp = app.get(
                     ajaxUrl,
                     headers = defaultHeaders + mapOf(
-                        "Referer" to playerPageUrl,
+                        "Referer" to q.pageUrl,
                         "Origin" to playerflixBaseUrl,
                         "X-Requested-With" to "XMLHttpRequest"
                     )
                 ).text
 
+                val cleanedResp = extractor.cleanEscapedText(resp)
+
                 Regex("""https?://[^\s"'<>\\]*blogger\.com/video\.g[^\s"'<>\\]*""", RegexOption.IGNORE_CASE)
-                    .findAll(extractor.cleanEscapedText(resp))
+                    .findAll(cleanedResp)
                     .forEach { embeds.add(extractor.cleanEscapedText(it.value)) }
+
+                val root = runCatching { JSONObject(cleanedResp) }.getOrNull()
+                val options = root?.optJSONObject("data")?.optJSONArray("options")
+                if (options != null) {
+                    val ptBrEmbeds = mutableListOf<String>()
+                    val otherEmbeds = mutableListOf<String>()
+
+                    for (i in 0 until options.length()) {
+                        val item = options.optJSONObject(i) ?: continue
+                        val embedUrl = item.optString("embed")
+                            .replace("\\/", "/")
+                            .trim()
+                        if (embedUrl.isBlank() || embedUrl.equals("null", ignoreCase = true) || isBlocked(embedUrl)) {
+                            continue
+                        }
+                        val lang = item.optString("lang")
+                        if (lang.equals("pt-br", ignoreCase = true)) {
+                            ptBrEmbeds.add(embedUrl)
+                        } else {
+                            otherEmbeds.add(embedUrl)
+                        }
+                    }
+
+                    embeds.addAll(ptBrEmbeds)
+                    embeds.addAll(otherEmbeds)
+                }
+
+                Regex("""https?://[^\s"'<>\\]*embedplayer2\.xyz/video[^\s"'<>\\]*""", RegexOption.IGNORE_CASE)
+                    .findAll(cleanedResp)
+                    .forEach { m ->
+                        val eUrl = m.value.replace("\\/", "/").trim()
+                        if (!isBlocked(eUrl)) embeds.add(eUrl)
+                    }
             } catch (_: Exception) {
             }
         }
 
-        return embeds.distinct()
+        return embeds.toList()
+    }
+
+    private fun collectCookies(response: NiceResponse): MutableMap<String, String> {
+        val map = response.cookies.toMutableMap()
+        response.headers.values("Set-Cookie").forEach { rawCookie ->
+            val pair = rawCookie.substringBefore(";").trim()
+            val eqIdx = pair.indexOf('=')
+            if (eqIdx > 0) {
+                val k = pair.substring(0, eqIdx).trim()
+                val v = pair.substring(eqIdx + 1).trim()
+                if (k.isNotEmpty()) map[k] = v
+            }
+        }
+        return map
+    }
+
+    private fun extractOrigin(url: String): String {
+        val match = Regex("""^(https?://[^/]+)""").find(url)
+        return match?.value ?: embedPlayer2MainUrl
+    }
+
+    private fun extractHashFromEmbed(embedUrl: String): String? {
+        val cleaned = embedUrl.substringBefore("?").trimEnd('/')
+        return cleaned.substringAfterLast("/").takeIf { it.isNotBlank() }
+    }
+
+    private fun normalizeStreamUrl(raw: String, baseHost: String): String {
+        val clean = raw.trim().replace("\\/", "/")
+        return when {
+            clean.startsWith("http://") || clean.startsWith("https://") -> clean
+            clean.startsWith("//") -> "https:$clean"
+            clean.startsWith("/") -> "$baseHost$clean"
+            else -> "$baseHost/$clean"
+        }
+    }
+
+    private fun extractFvsVideoUrls(body: String, baseHost: String): List<String> {
+        val results = linkedSetOf<String>()
+        val unescaped = body.trim().replace("\\/", "/")
+        if (unescaped.isEmpty()) return emptyList()
+
+        runCatching {
+            val obj = JSONObject(unescaped)
+            val keys = listOf(
+                "videoSource",
+                "securedLink",
+                "file",
+                "src",
+                "url",
+                "stream",
+                "hls",
+                "master"
+            )
+            keys.forEach { key ->
+                val v = obj.optString(key)
+                if (v.isNotBlank() && !v.equals("null", ignoreCase = true)) {
+                    results.add(normalizeStreamUrl(v, baseHost))
+                }
+            }
+
+            val sources = obj.optJSONArray("sources")
+            if (sources != null) {
+                for (i in 0 until sources.length()) {
+                    when (val s = sources.opt(i)) {
+                        is String -> if (s.isNotBlank() && !s.equals("null", ignoreCase = true)) {
+                            results.add(normalizeStreamUrl(s, baseHost))
+                        }
+                        is JSONObject -> {
+                            val f = s.optString("file")
+                                .ifBlank { s.optString("url") }
+                                .ifBlank { s.optString("videoSource") }
+                                .ifBlank { s.optString("securedLink") }
+                            if (f.isNotBlank() && !f.equals("null", ignoreCase = true)) {
+                                results.add(normalizeStreamUrl(f, baseHost))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val absRegex = Regex(
+            """https?://[^\s"'<>\\]+(?:\.m3u8|master\.txt|\.mp4|/cdn/hls/|/m3/)[^\s"'<>\\]*""",
+            RegexOption.IGNORE_CASE
+        )
+        absRegex.findAll(unescaped).forEach { results.add(it.value) }
+
+        val relRegex = Regex(
+            """/(?:cdn/hls/|m3/)[^\s"'<>\\]+""",
+            RegexOption.IGNORE_CASE
+        )
+        relRegex.findAll(unescaped).forEach { results.add(normalizeStreamUrl(it.value, baseHost)) }
+
+        return results.toList()
+    }
+
+    private suspend fun extractFromEmbedPlayer2(
+        embedUrl: String,
+        refUrl: String,
+        label: String,
+        emitted: MutableSet<String>,
+        callback: (ExtractorLink) -> Unit
+    ): Boolean {
+        val embedHash = extractHashFromEmbed(embedUrl) ?: return false
+        val baseHost = extractOrigin(embedUrl)
+        val effectiveRef = refUrl.takeIf { it.isNotBlank() } ?: "$playerflixBaseUrl/"
+
+        val embedResp = app.get(
+            url = embedUrl,
+            headers = mapOf(
+                "User-Agent" to mobileUserAgent,
+                "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "Accept-Language" to "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7",
+                "Referer" to effectiveRef
+            ),
+            allowRedirects = true
+        )
+
+        val cookiesMap = collectCookies(embedResp)
+        val cookieHeader = cookiesMap.entries.joinToString("; ") { "${it.key}=${it.value}" }
+
+        val getVideoUrl = "$baseHost/player/index.php?data=$embedHash&do=getVideo"
+        val postHeaders = mutableMapOf(
+            "User-Agent" to mobileUserAgent,
+            "Accept" to "*/*",
+            "Accept-Language" to "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7",
+            "Content-Type" to "application/x-www-form-urlencoded; charset=UTF-8",
+            "X-Requested-With" to "XMLHttpRequest",
+            "Origin" to baseHost,
+            "Referer" to embedUrl,
+            "Sec-Fetch-Dest" to "empty",
+            "Sec-Fetch-Mode" to "cors",
+            "Sec-Fetch-Site" to "same-origin"
+        ).apply {
+            if (cookieHeader.isNotEmpty()) put("Cookie", cookieHeader)
+        }
+
+        val videoResp = app.post(
+            url = getVideoUrl,
+            headers = postHeaders,
+            data = mapOf(
+                "hash" to embedHash,
+                "r" to effectiveRef
+            )
+        )
+
+        val candidates = linkedSetOf<String>()
+        candidates.addAll(extractFvsVideoUrls(videoResp.text, baseHost))
+        candidates.addAll(extractor.extractVideoPlaybackUrls(embedResp.text))
+
+        val playbackHeaders = mutableMapOf(
+            "User-Agent" to mobileUserAgent,
+            "Referer" to embedUrl,
+            "Origin" to baseHost
+        ).apply {
+            if (cookieHeader.isNotEmpty()) put("Cookie", cookieHeader)
+        }
+
+        var anyFound = false
+        for (streamUrl in candidates) {
+            if (emitted.add(streamUrl)) {
+                val isHls = streamUrl.contains(".m3u8", ignoreCase = true) ||
+                    streamUrl.contains("master.txt", ignoreCase = true) ||
+                    streamUrl.contains("/hls/", ignoreCase = true) ||
+                    streamUrl.contains("/m3/", ignoreCase = true)
+
+                callback.invoke(
+                    newExtractorLink(
+                        source = name,
+                        name = if (isHls) "$label HLS (Interno)" else "$label (Interno)",
+                        url = streamUrl,
+                        type = if (isHls) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+                    ) {
+                        this.referer = embedUrl
+                        this.headers = playbackHeaders
+                        this.quality = Qualities.Unknown.value
+                    }
+                )
+                anyFound = true
+            }
+        }
+        return anyFound
     }
 
     override suspend fun loadLinks(
@@ -375,8 +607,8 @@ class TokyvideoProvider : MainAPI() {
             }
         }
 
-        fetchPlayerflixEmbeds(data, rawHtml, discoveredUrls).forEach { bUrl ->
-            if (!isBlocked(bUrl)) candidateEmbeds.add(bUrl to "$playerflixBaseUrl/")
+        fetchPlayerflixEmbeds(data, rawHtml, discoveredUrls).forEach { eUrl ->
+            if (!isBlocked(eUrl)) candidateEmbeds.add(eUrl to "$playerflixBaseUrl/")
         }
 
         val queue = ArrayDeque(candidateEmbeds.distinctBy { it.first })
@@ -400,15 +632,20 @@ class TokyvideoProvider : MainAPI() {
                 continue
             }
 
+            if (cleanedEmbed.contains("embedplayer2.xyz/video", ignoreCase = true)) {
+                if (extractFromEmbedPlayer2(cleanedEmbed, refUrl, label, emitted, callback)) {
+                    found = true
+                }
+                continue
+            }
+
             try {
                 val embedResp = app.get(cleanedEmbed, headers = defaultHeaders + mapOf("Referer" to refUrl))
                 val embedHtml = embedResp.text
 
-                fetchPlayerflixEmbeds(cleanedEmbed, embedHtml, discoveredUrls).forEach { bUrl ->
-                    if (!isBlocked(bUrl) && visitedEmbeds.add(bUrl)) {
-                        if (extractor.extractFromBlogger(bUrl, cleanedEmbed, name, label, emitted, callback)) {
-                            found = true
-                        }
+                fetchPlayerflixEmbeds(cleanedEmbed, embedHtml, discoveredUrls).forEach { eUrl ->
+                    if (!isBlocked(eUrl)) {
+                        queue.addLast(eUrl to cleanedEmbed)
                     }
                 }
 
