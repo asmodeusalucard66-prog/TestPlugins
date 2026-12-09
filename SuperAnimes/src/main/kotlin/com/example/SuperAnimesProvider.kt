@@ -18,7 +18,6 @@ import com.lagradost.cloudstream3.mainPageOf
 import com.lagradost.cloudstream3.newAnimeLoadResponse
 import com.lagradost.cloudstream3.newAnimeSearchResponse
 import com.lagradost.cloudstream3.newEpisode
-import com.lagradost.cloudstream3.newExtractorLink
 import com.lagradost.cloudstream3.newHomePageResponse
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
@@ -101,7 +100,7 @@ class GashitaProvider : MainAPI() {
 
         return newAnimeSearchResponse(title, href, TvType.Anime) {
             this.posterUrl = posterUrl
-            addDubStatus(dubbed = dub, subbed = !dub)
+            addDubStatus(dubExist = dub, subExist = !dub)
         }
     }
 
@@ -339,19 +338,18 @@ class GashitaProvider : MainAPI() {
             }
 
             callback.invoke(
-                newExtractorLink(
+                ExtractorLink(
                     source = this.name,
                     name = "${this.name} $qualityLabel",
                     url = mediaUrl,
-                    type = if (isHls) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
-                ) {
-                    this.referer = refererHeader
-                    this.quality = qualityValue
-                    this.headers = mapOf(
+                    referer = refererHeader,
+                    quality = qualityValue,
+                    type = if (isHls) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO,
+                    headers = mapOf(
                         "Referer" to refererHeader,
                         "Origin" to mainUrl
                     )
-                }
+                )
             )
             emitted = true
         }
