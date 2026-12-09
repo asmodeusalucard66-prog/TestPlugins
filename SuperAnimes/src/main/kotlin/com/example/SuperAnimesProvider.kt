@@ -86,6 +86,28 @@ class GashitaProvider : MainAPI() {
             title.contains("- Dublado", ignoreCase = true)
     }
 
+    private fun resolveThumbUrl(imgEl: Element?, fallbackVideoId: String? = null): String? {
+        val candidate = listOfNotNull(
+            imgEl?.attr("data-original"),
+            imgEl?.attr("data-src"),
+            imgEl?.attr("data-lazy-src"),
+            imgEl?.attr("srcset")?.substringBefore(",")?.trim()?.substringBefore(" "),
+            imgEl?.attr("src")
+        ).firstOrNull { raw ->
+            val clean = raw.trim()
+            clean.isNotEmpty() &&
+                !clean.startsWith("data:", ignoreCase = true) &&
+                !clean.contains("thumb-off", ignoreCase = true) &&
+                !clean.contains("loading", ignoreCase = true) &&
+                !clean.contains("blank", ignoreCase = true)
+        }
+
+        val resolved = fixUrlNull(candidate)?.replace("http://", "https://")
+        if (!resolved.isNullOrBlank()) return resolved
+
+        return fallbackVideoId?.let { "https://cdn.rangocc.xyz/media/videos/tmb/$it/default.jpg" }
+    }
+
     private fun parseAnimeCard(item: Element): SearchResponse? {
         val nameLink = item.selectFirst(".ani_loop_item_infos a.ani_loop_item_infos_nome")
             ?: item.selectFirst(".ani_loop_item_img a[href]")
@@ -95,12 +117,7 @@ class GashitaProvider : MainAPI() {
             item.selectFirst(".ani_loop_item_img img")?.attr("title")?.trim().orEmpty()
         }
         if (rawTitle.isEmpty()) return null
-        val imgEl = item.selectFirst(".ani_loop_item_img img")
-        val posterUrl = fixUrlNull(
-            imgEl?.attr("data-original")
-                ?.ifBlank { imgEl.attr("data-src") }
-                ?.ifBlank { imgEl.attr("src") }
-        )
+        val posterUrl = resolveThumbUrl(item.selectFirst(".ani_loop_item_img img"))
         val dub = isDubbed(href, rawTitle)
         val title = cleanTitle(rawTitle)
 
@@ -157,15 +174,8 @@ class GashitaProvider : MainAPI() {
                 item.selectFirst(".animepag_episodios_item_nome")?.text()?.trim().orEmpty()
             }
             val viewsText = item.selectFirst(".animepag_episodios_item_views")?.text()?.trim().orEmpty()
-            val imgEl = item.selectFirst("img")
-            val rawThumb = imgEl?.attr("data-original")
-                ?.ifBlank { imgEl.attr("data-src") }
-                ?.ifBlank { imgEl.attr("src") }
-                ?.trim()
-                .orEmpty()
-            val thumb = fixUrlNull(rawThumb)
-                ?: Regex("""/video/(\d+)""").find(epUrl)?.groupValues?.getOrNull(1)
-                    ?.let { "https://cdn.rangocc.xyz/media/videos/tmb/$it/default.jpg" }
+            val videoId = Regex("""/video/(\d+)""").find(epUrl)?.groupValues?.getOrNull(1)
+            val thumb = resolveThumbUrl(item.selectFirst("img"), videoId)
             val epNum = extractEpisodeNumber(epTitleRaw, viewsText, epUrl)
             val epName = cleanText(epTitleRaw).ifEmpty {
                 if (epNum != null) "Episódio $epNum" else "Episódio"
@@ -195,12 +205,7 @@ class GashitaProvider : MainAPI() {
         val rawTitle = doc.selectFirst(".anime_container_titulo")?.text()?.trim()
             ?: doc.selectFirst("h1, h2")?.text()?.trim()
             ?: name
-        val imgEl = doc.selectFirst(".anime_img img")
-        val posterUrl = fixUrlNull(
-            imgEl?.attr("data-original")
-                ?.ifBlank { imgEl.attr("data-src") }
-                ?.ifBlank { imgEl.attr("src") }
-        )
+        val posterUrl = resolveThumbUrl(doc.selectFirst(".anime_img img"))
         val plot = doc.selectFirst(".sinopse_container_content")?.html()?.let { cleanText(it) }
             ?.ifEmpty { null }
         val infoText = cleanText(doc.select(".anime_info").text())
@@ -376,16 +381,17 @@ class GashitaProvider : MainAPI() {
 
             val finalReferer = when {
                 mediaUrl.contains("cloudflarestorage.com", ignoreCase = true) -> ""
-                mediaUrl.contains("merceriadajoanasd21.online", ignoreCase = true) -> ""
+                mediaUrl.contains("merceriadajoanasd21.online", ignoreCase = true) ->
+                    wrapperReferer.ifBlank { "https://www.coempregos.com.br/" }
                 wrapperReferer.startsWith("http") && !wrapperReferer.contains("gashita.info", true) -> wrapperReferer
                 else -> ""
             }
 
             val isHls = mediaUrl.contains(".m3u8", ignoreCase = true)
             val (qualityValue, qualityLabel) = when {
-                hint.contains("apphd", ignoreCase = true) || mediaUrl.contains("/iphonec/", true) -> Qualities.P1080.value to "FULLHD 1080p"
-                hint.contains("aphd", ignoreCase = true) || mediaUrl.contains("/iphoneb/", true) -> Qualities.P720.value to "HD 720p"
-                hint.contains("appsd", ignoreCase = true) || mediaUrl.contains("/iphonea/", true) -> Qualities.P480.value to "SD 480p"
+                hint.contains("apphd", ignoreCase = true) || mediaUrl.contains("/iphonec/", true) -> Qualities.P1080.value to "FULLHD"
+                hint.contains("aphd", ignoreCase = true) || mediaUrl.contains("/iphoneb/", true) -> Qualities.P720.value to "HD"
+                hint.contains("appsd", ignoreCase = true) || mediaUrl.contains("/iphonea/", true) -> Qualities.P480.value to "SD"
                 else -> Qualities.Unknown.value to if (isHls) "HLS" else "MP4"
             }
 
