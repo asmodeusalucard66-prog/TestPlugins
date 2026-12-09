@@ -15,6 +15,7 @@ import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.fixUrl
 import com.lagradost.cloudstream3.fixUrlNull
 import com.lagradost.cloudstream3.mainPageOf
+import com.lagradost.cloudstream3.network.CloudflareKiller
 import com.lagradost.cloudstream3.newAnimeLoadResponse
 import com.lagradost.cloudstream3.newAnimeSearchResponse
 import com.lagradost.cloudstream3.newEpisode
@@ -27,7 +28,7 @@ import org.jsoup.nodes.Element
 import org.jsoup.parser.Parser
 
 class GashitaProvider : MainAPI() {
-    override var mainUrl = "https://www.gashita.info"
+    override var mainUrl = "https://gashita.info"
     override var name = "Gashita"
     override val hasMainPage = true
     override val hasQuickSearch = false
@@ -39,7 +40,13 @@ class GashitaProvider : MainAPI() {
         TvType.OVA
     )
 
+    private val cfInterceptor by lazy { CloudflareKiller() }
+
+    private val defaultUserAgent =
+        "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Mobile Safari/537.36"
+
     private val defaultHeaders = mapOf(
+        "User-Agent" to defaultUserAgent,
         "Referer" to "$mainUrl/"
     )
 
@@ -54,9 +61,7 @@ class GashitaProvider : MainAPI() {
         val unescaped = Parser.unescapeEntities(raw, false).trim()
         if (unescaped.isEmpty()) return ""
         val fixedUtf8 = if (
-            unescaped.contains("Ã") ||
-            unescaped.contains("Â") ||
-            unescaped.contains("â")
+            unescaped.contains("Ã") || unescaped.contains("Â") || unescaped.contains("â")
         ) {
             runCatching {
                 String(unescaped.toByteArray(Charsets.ISO_8859_1), Charsets.UTF_8).trim()
@@ -85,15 +90,14 @@ class GashitaProvider : MainAPI() {
         val nameLink = item.selectFirst(".ani_loop_item_infos a.ani_loop_item_infos_nome")
             ?: item.selectFirst(".ani_loop_item_img a[href]")
             ?: return null
-
         val href = fixUrlNull(nameLink.attr("href")) ?: return null
         val rawTitle = nameLink.text().trim().ifEmpty {
             item.selectFirst(".ani_loop_item_img img")?.attr("title")?.trim().orEmpty()
         }
         if (rawTitle.isEmpty()) return null
-
+        val imgEl = item.selectFirst(".ani_loop_item_img img")
         val posterUrl = fixUrlNull(
-            item.selectFirst(".ani_loop_item_img img")?.attr("src")
+            imgEl?.attr("src")?.ifBlank { imgEl.attr("data-src") }
         )
         val dub = isDubbed(href, rawTitle)
         val title = cleanTitle(rawTitle)
@@ -113,29 +117,26 @@ class GashitaProvider : MainAPI() {
         } else {
             "${request.data.trimEnd('/')}/page/$page"
         }
-
-        val doc = app.get(targetUrl, headers = defaultHeaders).document
+        val doc = app.get(targetUrl, headers = defaultHeaders, interceptor = cfInterceptor).document
         val items = doc.select(".lista_de_animes .ani_loop_item").mapNotNull { parseAnimeCard(it) }
-        val hasNext = doc.selectFirst(".mContainer_pagination a.next, .mContainer_pagination a[href*='/page/${page + 1}']") != null
-
+        val hasNext = doc.selectFirst(
+            ".mContainer_pagination a.next, .mContainer_pagination a[href*='/page/${page + 1}']"
+        ) != null
         newHomePageResponse(request.name, items, hasNext)
     }
 
     override suspend fun search(query: String): List<SearchResponse> {
         val encodedQuery = query.trim().replace(" ", "+")
         val url = "$mainUrl/busca?s=$encodedQuery&submit=Buscar"
-        val doc = app.get(url, headers = defaultHeaders).document
-
+        val doc = app.get(url, headers = defaultHeaders, interceptor = cfInterceptor).document
         return doc.select(".lista_de_animes .ani_loop_item").mapNotNull { parseAnimeCard(it) }
     }
 
     private fun extractEpisodeNumber(title: String, viewsText: String, href: String): Int? {
         Regex("""\bep(?:is[oó]dio)?\s*0*(\d+)""", RegexOption.IGNORE_CASE)
             .find(title)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
-
         Regex("""\bEP\s*0*(\d+)""", RegexOption.IGNORE_CASE)
             .find(viewsText)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
-
         return Regex("""/video/(\d+)""").find(href)?.groupValues?.getOrNull(1)?.toIntOrNull()
     }
 
@@ -145,10 +146,8 @@ class GashitaProvider : MainAPI() {
         out: MutableList<Episode>
     ) {
         if (!visited.add(docUrl)) return
-
-        val doc = app.get(docUrl, headers = defaultHeaders).document
+        val doc = app.get(docUrl, headers = defaultHeaders, interceptor = cfInterceptor).document
         val items = doc.select(".animepag_episodios_container .animepag_episodios_item")
-
         for (item in items) {
             val linkEl = item.selectFirst("a[href*='/video/']") ?: continue
             val epUrl = fixUrlNull(linkEl.attr("href")) ?: continue
@@ -156,13 +155,14 @@ class GashitaProvider : MainAPI() {
                 item.selectFirst(".animepag_episodios_item_nome")?.text()?.trim().orEmpty()
             }
             val viewsText = item.selectFirst(".animepag_episodios_item_views")?.text()?.trim().orEmpty()
-            val thumb = fixUrlNull(item.selectFirst("img")?.attr("src"))
+            val imgEl = item.selectFirst("img")
+            val rawThumb = imgEl?.attr("src")?.ifBlank { imgEl.attr("data-src") }?.trim().orEmpty()
+            val thumb = fixUrlNull(rawThumb)
                 ?: fixUrl(
                     Regex("""/video/(\d+)""").find(epUrl)?.groupValues?.getOrNull(1)
                         ?.let { "/media/videos/tmb/$it/1.jpg" }
                         ?: "/img/thumb-off.jpg"
                 )
-
             val epNum = extractEpisodeNumber(epTitleRaw, viewsText, epUrl)
             val epName = cleanText(epTitleRaw).ifEmpty {
                 if (epNum != null) "Episódio $epNum" else "Episódio"
@@ -188,19 +188,14 @@ class GashitaProvider : MainAPI() {
 
     override suspend fun load(url: String): LoadResponse {
         val cleanUrl = fixUrl(url)
-        val doc = app.get(cleanUrl, headers = defaultHeaders).document
-
+        val doc = app.get(cleanUrl, headers = defaultHeaders, interceptor = cfInterceptor).document
         val rawTitle = doc.selectFirst(".anime_container_titulo")?.text()?.trim()
             ?: doc.selectFirst("h1, h2")?.text()?.trim()
             ?: name
-
-        val posterUrl = fixUrlNull(
-            doc.selectFirst(".anime_img img")?.attr("src")
-        )
-
+        val imgEl = doc.selectFirst(".anime_img img")
+        val posterUrl = fixUrlNull(imgEl?.attr("src")?.ifBlank { imgEl.attr("data-src") })
         val plot = doc.selectFirst(".sinopse_container_content")?.html()?.let { cleanText(it) }
             ?.ifEmpty { null }
-
         val infoText = cleanText(doc.select(".anime_info").text())
         val genres = doc.select(".anime_info a[href*='/genero']")
             .map { cleanText(it.text()) }
@@ -209,7 +204,6 @@ class GashitaProvider : MainAPI() {
 
         val episodes = mutableListOf<Episode>()
         parseEpisodesFromDoc(cleanUrl, mutableSetOf(), episodes)
-
         val distinctEpisodes = episodes.distinctBy { it.data }
 
         val dub = isDubbed(cleanUrl, rawTitle)
@@ -219,7 +213,8 @@ class GashitaProvider : MainAPI() {
             this.posterUrl = posterUrl
             this.plot = plot
             this.tags = genres
-            showStatus = if (infoText.contains("Completo", ignoreCase = true) ||
+            showStatus = if (
+                infoText.contains("Completo", ignoreCase = true) ||
                 infoText.contains("Finalizado", ignoreCase = true)
             ) {
                 ShowStatus.Completed
@@ -252,24 +247,58 @@ class GashitaProvider : MainAPI() {
     }
 
     private fun extractVideosFromPlayerHtml(html: String): List<String> {
+        val normalized = html.replace("\\/", "/").replace("&amp;", "&")
         val found = linkedSetOf<String>()
 
-        Regex("""\bvar\s+vid\s*=\s*["']([^"']+\.mp4[^"']*)["']""", RegexOption.IGNORE_CASE)
-            .findAll(html)
-            .mapNotNull { fixUrlNull(it.groupValues[1].replace("\\/", "/")) }
+        // 1. Prioridade máxima: var vid = "..."
+        Regex("""\bvar\s+vid\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+            .findAll(normalized)
+            .mapNotNull { fixUrlNull(it.groupValues[1]) }
             .forEach { found.add(it) }
 
-        Regex("""\bfile\s*:\s*["']([^"']+\.mp4[^"']*)["']""", RegexOption.IGNORE_CASE)
-            .findAll(html)
-            .mapNotNull { fixUrlNull(it.groupValues[1].replace("\\/", "/")) }
+        // 2. Fallback para cloudflarestorage.com direto no HTML
+        Regex("""https?://[^\s"'<>\\()]*cloudflarestorage\.com[^\s"'<>\\()]*\.mp4[^\s"'<>\\()]*""", RegexOption.IGNORE_CASE)
+            .findAll(normalized)
+            .mapNotNull { fixUrlNull(it.value) }
             .forEach { found.add(it) }
 
-        Regex("""https?://[^\s"'<>\\()]+(?:\.m3u8|\.mp4)[^\s"'<>\\()]*""", RegexOption.IGNORE_CASE)
-            .findAll(html)
-            .mapNotNull { fixUrlNull(it.value.replace("\\/", "/")) }
-            .forEach { found.add(it) }
+        // 3. Fallback genérico ignorando mp4 de publicidade/erro
+        if (found.isEmpty()) {
+            Regex("""https?://[^\s"'<>\\()]+(?:\.m3u8|\.mp4)[^\s"'<>\\()]*""", RegexOption.IGNORE_CASE)
+                .findAll(normalized)
+                .mapNotNull { fixUrlNull(it.value) }
+                .filterNot {
+                    it.contains("errorfile.mp4", true) ||
+                        it.contains("publicidade", true) ||
+                        it.contains("ads.", true)
+                }
+                .forEach { found.add(it) }
+        }
 
         return found.toList()
+    }
+
+    private fun collectPlayerUrlsFromHtml(html: String, baseReferer: String): List<String> {
+        val normalized = html.replace("\\/", "/").replace("&amp;", "&")
+        val urls = linkedSetOf<String>()
+
+        Regex("""https?://[^\s"'<>\\()]*playerricas\.php[^\s"'<>\\()]*""", RegexOption.IGNORE_CASE)
+            .findAll(normalized)
+            .mapNotNull { fixUrlNull(it.value) }
+            .forEach { urls.add(it) }
+
+        Regex("""<iframe[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+            .findAll(normalized)
+            .mapNotNull { fixUrlNull(it.groupValues[1]) }
+            .filterNot {
+                it.contains("google", true) ||
+                    it.contains("doubleclick", true) ||
+                    it.contains("adtraffic", true) ||
+                    it.contains("taboola", true)
+            }
+            .forEach { urls.add(it) }
+
+        return urls.toList()
     }
 
     override suspend fun loadLinks(
@@ -279,56 +308,57 @@ class GashitaProvider : MainAPI() {
         callback: (ExtractorLink) -> Unit
     ): Boolean {
         val epUrl = fixUrl(data)
-        val epResponse = app.get(epUrl, headers = defaultHeaders)
-        val epDoc = epResponse.document
+        val epResponse = app.get(epUrl, headers = defaultHeaders, interceptor = cfInterceptor)
         val epHtml = epResponse.text.replace("\\/", "/").replace("&amp;", "&")
+        val initialCandidates = collectPlayerUrlsFromHtml(epHtml, epUrl)
+        val playerricasUrls = linkedSetOf<String>()
+        var wrapperReferer = "$mainUrl/"
 
-        val playerUrls = linkedSetOf<String>()
-        epDoc.select("iframe[src], iframe[data-src], a[href*='playerricas.php']").forEach { el ->
-            val src = el.attr("src").ifEmpty { el.attr("data-src") }.ifEmpty { el.attr("href") }
-            fixUrlNull(src)?.let { resolved ->
-                if (resolved.contains("playerricas.php", ignoreCase = true) || el.tagName() == "iframe") {
-                    playerUrls.add(resolved)
-                }
+        for (candidate in initialCandidates) {
+            if (candidate.contains("playerricas.php", ignoreCase = true)) {
+                playerricasUrls.add(candidate)
+            } else {
+                // Entra no iframe wrapper para buscar o playerricas.php
+                val wrapperResp = runCatching {
+                    app.get(candidate, headers = defaultHeaders + mapOf("Referer" to epUrl))
+                }.getOrNull() ?: continue
+                wrapperReferer = candidate
+                collectPlayerUrlsFromHtml(wrapperResp.text, candidate)
+                    .filter { it.contains("playerricas.php", ignoreCase = true) }
+                    .forEach { playerricasUrls.add(it) }
             }
         }
 
-        Regex("""https?://[^\s"'<>\\()]*playerricas\.php[^\s"'<>\\()]*""", RegexOption.IGNORE_CASE)
-            .findAll(epHtml)
-            .mapNotNull { fixUrlNull(it.value) }
-            .forEach { playerUrls.add(it) }
-
-        // Mapa de streamUrl -> Pair(playerReferer, qualityHintSource)
-        val resolvedStreams = linkedMapOf<String, Pair<String, String>>()
-
-        for (playerUrl in playerUrls) {
-            val fromParam = extractUrlQueryParam(playerUrl, "url")
+        // Mapa: streamUrl -> qualityHint
+        val resolvedStreams = linkedMapOf<String, String>()
+        for (pUrl in playerricasUrls) {
+            val fromParam = extractUrlQueryParam(pUrl, "url")
             if (!fromParam.isNullOrBlank()) {
-                resolvedStreams.putIfAbsent(fromParam, playerUrl to playerUrl)
+                resolvedStreams.putIfAbsent(fromParam, pUrl)
                 continue
             }
-
             val playerResp = runCatching {
-                app.get(playerUrl, headers = mapOf("Referer" to epUrl))
+                app.get(
+                    pUrl,
+                    headers = defaultHeaders + mapOf("Referer" to wrapperReferer),
+                    interceptor = cfInterceptor
+                )
             }.getOrNull() ?: continue
-
             extractVideosFromPlayerHtml(playerResp.text).forEach { mediaUrl ->
-                resolvedStreams.putIfAbsent(mediaUrl, playerUrl to playerUrl)
+                resolvedStreams.putIfAbsent(mediaUrl, pUrl)
             }
         }
 
         if (resolvedStreams.isEmpty()) {
             extractVideosFromPlayerHtml(epHtml).forEach { mediaUrl ->
-                resolvedStreams.putIfAbsent(mediaUrl, epUrl to mediaUrl)
+                resolvedStreams.putIfAbsent(mediaUrl, epUrl)
             }
         }
 
         var emitted = false
-        for ((mediaUrl, meta) in resolvedStreams) {
+        for ((mediaUrl, hint) in resolvedStreams) {
             if (mediaUrl.contains("gashita.info/media/videos/tmb/", ignoreCase = true)) continue
             if (mediaUrl.contains("gashita.info/img/", ignoreCase = true)) continue
-
-            val (refererHeader, hint) = meta
             val isHls = mediaUrl.contains(".m3u8", ignoreCase = true)
             val (qualityValue, qualityLabel) = when {
                 hint.contains("apphd", ignoreCase = true) -> Qualities.P1080.value to "FULLHD"
@@ -336,24 +366,22 @@ class GashitaProvider : MainAPI() {
                 hint.contains("appsd", ignoreCase = true) -> Qualities.P480.value to "SD"
                 else -> Qualities.Unknown.value to if (isHls) "HLS" else "MP4"
             }
-
             callback.invoke(
                 ExtractorLink(
                     source = this.name,
                     name = "${this.name} $qualityLabel",
                     url = mediaUrl,
-                    referer = refererHeader,
+                    referer = "$mainUrl/",
                     quality = qualityValue,
                     type = if (isHls) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO,
                     headers = mapOf(
-                        "Referer" to refererHeader,
-                        "Origin" to mainUrl
+                        "User-Agent" to defaultUserAgent,
+                        "Referer" to "$mainUrl/"
                     )
                 )
             )
             emitted = true
         }
-
         return emitted
     }
 }
