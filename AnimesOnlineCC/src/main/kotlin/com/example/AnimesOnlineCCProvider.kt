@@ -50,45 +50,59 @@ class AnimesOnlineCCProvider : MainAPI() {
     )
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
-        val baseUrl = getActiveBaseUrl()
-        val rawUrl = request.data.replace(Regex("^https?://[^/]+"), baseUrl)
-        val url = if (page <= 1) rawUrl.removeSuffix("page/") else "${rawUrl}$page/"
+        val baseUrl: String = getActiveBaseUrl()
+        val rawUrl: String = request.data.replace(Regex("^https?://[^/]+"), baseUrl)
+        val url: String = if (page <= 1) rawUrl.removeSuffix("page/") else "${rawUrl}$page/"
         val document = app.get(url, headers = headersFor("$baseUrl/")).document
-        val home = document.select("#archive-content article.item, div.items article.item, article.item")
-            .mapNotNull { it.toSearchResult() }
+        val home: List<SearchResponse> = document
+            .select("#archive-content article.item, div.items article.item, article.item")
+            .mapNotNull { el: Element -> el.toSearchResult() }
             .distinctBy { it.url }
         return newHomePageResponse(request.name, home)
     }
 
     private fun Element.toSearchResult(): SearchResponse? {
-        val titleElement = this.selectFirst("div.data h3 a, h3 a, div.poster a") ?: return null
-        val title = titleElement.text().trim()
-            .ifEmpty { this.selectFirst("div.poster img, img")?.attr("alt")?.trim() ?: "" }
+        val titleElement: Element? = this.selectFirst("div.data h3 a, h3 a, div.poster a")
+        if (titleElement == null) return null
+
+        val imgEl: Element? = this.selectFirst("div.poster img, img")
+        val title: String = titleElement.text().trim()
+            .ifEmpty { imgEl?.attr("alt")?.trim().orEmpty() }
             .ifEmpty { return null }
-        val href = fixUrlNull(titleElement.attr("href")) ?: return null
-        val imgEl = this.selectFirst("div.poster img, img")
-        val rawPoster = imgEl?.let { img ->
-            img.attr("data-src").ifBlank { img.attr("data-lazy-src") }.ifBlank { img.attr("src") }
-        }
-        val posterUrl = fixUrlNull(rawPoster)
+
+        val href: String? = fixUrlNull(titleElement.attr("href"))
+        if (href.isNullOrBlank()) return null
+
+        val rawPoster: String = imgEl?.let { img: Element ->
+            val dataSrc: String = img.attr("data-src")
+            val lazySrc: String = img.attr("data-lazy-src")
+            val srcAttr: String = img.attr("src")
+            when {
+                dataSrc.isNotBlank() -> dataSrc
+                lazySrc.isNotBlank() -> lazySrc
+                else -> srcAttr
+            }
+        }.orEmpty()
+
+        val posterUrl: String? = fixUrlNull(rawPoster)
+
         return newAnimeSearchResponse(title, href, TvType.Anime) {
             this.posterUrl = posterUrl
         }
     }
 
     override suspend fun search(query: String): List<SearchResponse> {
-        val cleanQuery = query.trim()
+        val cleanQuery: String = query.trim()
         if (cleanQuery.isBlank()) return emptyList()
 
-        val baseUrl = getActiveBaseUrl()
+        val baseUrl: String = getActiveBaseUrl()
         val results = mutableListOf<SearchResponse>()
 
-        // 1) Busca direta em /search/termo+com+mais/ com fallback para ?s=
-        val plusQuery = cleanQuery.split(Regex("\\s+"))
+        val plusQuery: String = cleanQuery.split(Regex("\\s+"))
             .filter { it.isNotBlank() }
-            .joinToString("+") { URLEncoder.encode(it, "UTF-8") }
+            .joinToString("+") { part: String -> URLEncoder.encode(part, "UTF-8") }
 
-        val searchUrls = listOf(
+        val searchUrls: List<String> = listOf(
             "$baseUrl/search/$plusQuery/",
             "$baseUrl/?s=${URLEncoder.encode(cleanQuery, "UTF-8")}"
         )
@@ -96,8 +110,9 @@ class AnimesOnlineCCProvider : MainAPI() {
         for (searchUrl in searchUrls) {
             try {
                 val searchDoc = app.get(searchUrl, headers = headersFor("$baseUrl/")).document
-                val found = searchDoc.select("#archive-content article.item, div.items article.item, article.item")
-                    .mapNotNull { it.toSearchResult() }
+                val found: List<SearchResponse> = searchDoc
+                    .select("#archive-content article.item, div.items article.item, article.item")
+                    .mapNotNull { el: Element -> el.toSearchResult() }
                 if (found.isNotEmpty()) {
                     results.addAll(found)
                     break
@@ -106,9 +121,8 @@ class AnimesOnlineCCProvider : MainAPI() {
             }
         }
 
-        // 2) Fallback enxuto (até 2 páginas por seção) caso a busca direta venha vazia
         if (results.isEmpty()) {
-            val pagesToCheck = listOf(
+            val pagesToCheck: List<String> = listOf(
                 "$baseUrl/genero/dublado/",
                 "$baseUrl/genero/legendado/",
                 "$baseUrl/anime/"
@@ -117,12 +131,12 @@ class AnimesOnlineCCProvider : MainAPI() {
             for (sectionUrl in pagesToCheck) {
                 for (page in 1..2) {
                     try {
-                        val pageUrl = if (page == 1) sectionUrl else "${sectionUrl}page/$page/"
+                        val pageUrl: String = if (page == 1) sectionUrl else "${sectionUrl}page/$page/"
                         val doc = app.get(pageUrl, headers = headersFor("$baseUrl/")).document
                         doc.select("#archive-content article.item, div.items article.item, article.item")
-                            .mapNotNull { it.toSearchResult() }
-                            .filter { it.name.contains(cleanQuery, ignoreCase = true) }
-                            .forEach { results.add(it) }
+                            .mapNotNull { el: Element -> el.toSearchResult() }
+                            .filter { item: SearchResponse -> item.name.contains(cleanQuery, ignoreCase = true) }
+                            .forEach { item: SearchResponse -> results.add(item) }
                     } catch (_: Exception) {
                     }
                 }
@@ -130,27 +144,38 @@ class AnimesOnlineCCProvider : MainAPI() {
             }
         }
 
-        // 3) Fallback por letra inicial
-        val firstChar = cleanQuery.firstOrNull()?.lowercaseChar() ?: 'a'
+        val firstChar: Char = cleanQuery.firstOrNull()?.lowercaseChar() ?: 'a'
         if (results.isEmpty() && firstChar in 'a'..'z') {
-            val letterUrls = listOf(
+            val letterUrls: List<String> = listOf(
                 "$baseUrl/genero/letra-$firstChar/",
                 "$baseUrl/letra/$firstChar/"
             )
             for (letterUrl in letterUrls) {
                 try {
                     val letterDoc = app.get(letterUrl, headers = headersFor("$baseUrl/")).document
-                    val found = letterDoc.select("#archive-content article.item, div.items article.item, table tbody tr")
-                        .mapNotNull { row ->
-                            val link = row.selectFirst("div.data h3 a, td.bb a, a") ?: return@mapNotNull null
-                            val title = link.text().trim()
+                    val found: List<SearchResponse> = letterDoc
+                        .select("#archive-content article.item, div.items article.item, table tbody tr")
+                        .mapNotNull { row: Element ->
+                            val link: Element? = row.selectFirst("div.data h3 a, td.bb a, a")
+                            if (link == null) return@mapNotNull null
+                            val title: String = link.text().trim()
                             if (!title.contains(cleanQuery, ignoreCase = true)) return@mapNotNull null
-                            val href = fixUrlNull(link.attr("href")) ?: return@mapNotNull null
-                            val poster = fixUrlNull(
-                                row.selectFirst("img")?.let { img ->
-                                    img.attr("data-src").ifBlank { img.attr("data-lazy-src") }.ifBlank { img.attr("src") }
+                            val href: String? = fixUrlNull(link.attr("href"))
+                            if (href.isNullOrBlank()) return@mapNotNull null
+
+                            val img: Element? = row.selectFirst("img")
+                            val rawPoster: String = img?.let { el: Element ->
+                                val dSrc: String = el.attr("data-src")
+                                val lSrc: String = el.attr("data-lazy-src")
+                                val sAttr: String = el.attr("src")
+                                when {
+                                    dSrc.isNotBlank() -> dSrc
+                                    lSrc.isNotBlank() -> lSrc
+                                    else -> sAttr
                                 }
-                            )
+                            }.orEmpty()
+                            val poster: String? = fixUrlNull(rawPoster)
+
                             newAnimeSearchResponse(title, href, TvType.Anime) {
                                 this.posterUrl = poster
                             }
@@ -168,30 +193,36 @@ class AnimesOnlineCCProvider : MainAPI() {
     }
 
     override suspend fun load(url: String): LoadResponse {
-        val baseUrl = getActiveBaseUrl()
-        val fixedUrl = fixUrl(url)
+        val baseUrl: String = getActiveBaseUrl()
+        val fixedUrl: String = fixUrl(url)
         val document = app.get(fixedUrl, headers = headersFor("$baseUrl/")).document
-        val title = document.selectFirst("div.sheader div.data h1")?.text()
+
+        val title: String = document.selectFirst("div.sheader div.data h1")?.text()
             ?.replace("Todos os Episodios Online", "", ignoreCase = true)
-            ?.trim() ?: "Anime"
+            ?.trim()
+            ?.ifBlank { "Anime" }
+            ?: "Anime"
 
-        val posterImg = document.selectFirst("div.sheader div.poster img")?.attr("src") ?: ""
-        val ogImg = document.selectFirst("meta[property=og:image]")?.attr("content") ?: ""
-        val poster = fixUrlNull(ogImg.ifBlank { posterImg })
+        val posterImg: String = document.selectFirst("div.sheader div.poster img")?.attr("src").orEmpty()
+        val ogImg: String = document.selectFirst("meta[property=og:image]")?.attr("content").orEmpty()
+        val poster: String? = fixUrlNull(if (ogImg.isNotBlank()) ogImg else posterImg)
 
-        val plot = document.selectFirst("div.resumotemp div.wp-content p")?.text()?.trim()
-        val year = document.selectFirst("div.sheader div.extra span.date")?.text()?.trim()?.toIntOrNull()
+        val plot: String? = document.selectFirst("div.resumotemp div.wp-content p")?.text()?.trim()
+        val year: Int? = document.selectFirst("div.sheader div.extra span.date")?.text()?.trim()?.toIntOrNull()
 
         val episodes = mutableListOf<Episode>()
-        document.select("div#seasons div.se-c").forEach { seasonBlock ->
-            val seasonNum = seasonBlock.selectFirst("span.se-t")?.text()?.trim()?.toIntOrNull() ?: 1
-            seasonBlock.select("ul.episodios li").forEach { epItem ->
-                val link = epItem.selectFirst("div.episodiotitle a, div.imagen a") ?: return@forEach
-                val epUrl = fixUrl(link.attr("href"))
-                val epName = epItem.selectFirst("div.episodiotitle a")?.text()?.trim() ?: "Episódio"
-                val epThumb = fixUrlNull(epItem.selectFirst("div.imagen img")?.attr("src"))
-                val numText = epItem.selectFirst("div.numerando")?.text() ?: ""
-                val epNum = Regex("(\\d+)").findAll(numText).lastOrNull()?.groupValues?.get(1)?.toIntOrNull()
+        document.select("div#seasons div.se-c").forEach { seasonBlock: Element ->
+            val seasonNum: Int = seasonBlock.selectFirst("span.se-t")?.text()?.trim()?.toIntOrNull() ?: 1
+            seasonBlock.select("ul.episodios li").forEach { epItem: Element ->
+                val link: Element? = epItem.selectFirst("div.episodiotitle a, div.imagen a")
+                if (link == null) return@forEach
+                val epUrl: String = fixUrl(link.attr("href"))
+                val epName: String = epItem.selectFirst("div.episodiotitle a")?.text()?.trim()
+                    ?.ifBlank { "Episódio" }
+                    ?: "Episódio"
+                val epThumb: String? = fixUrlNull(epItem.selectFirst("div.imagen img")?.attr("src"))
+                val numText: String = epItem.selectFirst("div.numerando")?.text().orEmpty()
+                val epNum: Int? = Regex("(\\d+)").findAll(numText).lastOrNull()?.groupValues?.get(1)?.toIntOrNull()
 
                 episodes.add(
                     newEpisode(epUrl) {
@@ -204,7 +235,7 @@ class AnimesOnlineCCProvider : MainAPI() {
             }
         }
 
-        val dubStatus = if (title.contains("Dublado", true)) DubStatus.Dubbed else DubStatus.Subbed
+        val dubStatus: DubStatus = if (title.contains("Dublado", true)) DubStatus.Dubbed else DubStatus.Subbed
         return newAnimeLoadResponse(title, fixedUrl, TvType.Anime) {
             this.posterUrl = poster
             this.plot = plot
@@ -219,30 +250,34 @@ class AnimesOnlineCCProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val baseUrl = getActiveBaseUrl()
-        val fixedData = fixUrl(data)
+        val baseUrl: String = getActiveBaseUrl()
+        val fixedData: String = fixUrl(data)
         val document = app.get(fixedData, headers = headersFor("$baseUrl/")).document
         var found = false
 
         val candidateEmbeds = linkedSetOf<String>()
 
-        // 1) Coleta iframes já presentes no HTML (src, data-src, data-lazy-src)
-        document.select("div.playex div.play-box-iframe iframe, div.playex iframe, iframe").forEach { iframe ->
-            val src = iframe.attr("src")
-                .ifBlank { iframe.attr("data-src") }
-                .ifBlank { iframe.attr("data-lazy-src") }
-                .trim()
-            fixUrlNull(src)?.let { candidateEmbeds.add(it) }
+        document.select("div.playex div.play-box-iframe iframe, div.playex iframe, iframe").forEach { iframe: Element ->
+            val srcAttr: String = iframe.attr("src")
+            val dataSrcAttr: String = iframe.attr("data-src")
+            val lazySrcAttr: String = iframe.attr("data-lazy-src")
+            val rawSrc: String = when {
+                srcAttr.isNotBlank() -> srcAttr
+                dataSrcAttr.isNotBlank() -> dataSrcAttr
+                else -> lazySrcAttr
+            }.trim()
+
+            fixUrlNull(rawSrc)?.let { url: String -> candidateEmbeds.add(url) }
         }
 
-        // 2) Coleta abas/opções extras do player DooPlay via admin-ajax.php
-        document.select("ul#playeroptionsul li.dooplay_player_option, [data-post][data-nume]").forEach { opt ->
-            val post = opt.attr("data-post").trim()
-            val nume = opt.attr("data-nume").trim()
-            val type = opt.attr("data-type").trim().ifBlank { "tv" }
+        document.select("ul#playeroptionsul li.dooplay_player_option, [data-post][data-nume]").forEach { opt: Element ->
+            val post: String = opt.attr("data-post").trim()
+            val nume: String = opt.attr("data-nume").trim()
+            val rawType: String = opt.attr("data-type").trim()
+            val type: String = if (rawType.isBlank()) "tv" else rawType
             if (post.isBlank() || nume.equals("trailer", true)) return@forEach
 
-            val ajaxResp = runCatching {
+            val ajaxResp: String = runCatching {
                 app.post(
                     url = "$baseUrl/wp-admin/admin-ajax.php",
                     data = mapOf(
@@ -258,21 +293,36 @@ class AnimesOnlineCCProvider : MainAPI() {
 
             Regex("""(?:embed_url["']?\s*:\s*["']|src=["'])([^"']+)["']""", RegexOption.IGNORE_CASE)
                 .findAll(ajaxResp)
-                .forEach { m ->
-                    val raw = m.groupValues[1].replace("\\/", "/").trim()
-                    fixUrlNull(raw)?.let { candidateEmbeds.add(it) }
+                .forEach { m: MatchResult ->
+                    val raw: String = m.groupValues[1].replace("\\/", "/").trim()
+                    fixUrlNull(raw)?.let { url: String -> candidateEmbeds.add(url) }
                 }
         }
 
-        // 3) Resolve cada embed encontrado
+        val bloggerExtractor = Extractor(
+            defaultBaseUrl = baseUrl,
+            defaultSourceName = name
+        )
+        val emittedUrls = mutableSetOf<String>()
+
         for (embedUrl in candidateEmbeds) {
-            if (embedUrl.contains("blogger.com/video.g", ignoreCase = true)) {
-                // Conecte aqui a sua função extractFromBlogger(embedUrl, fixedData, callback) do Extractor.kt
-                // se ela estiver disponível no seu projeto.
-                if (loadExtractor(embedUrl, fixedData, subtitleCallback, callback)) {
+            if (bloggerExtractor.isBlocked(embedUrl)) continue
+
+            if (embedUrl.contains("blogger.com/video.g", ignoreCase = true) ||
+                embedUrl.contains("/video.g", ignoreCase = true)
+            ) {
+                val ok: Boolean = bloggerExtractor.extractFromBlogger(
+                    bloggerUrl = embedUrl,
+                    refererUrl = fixedData,
+                    sourceName = name,
+                    labelPrefix = "$name Player",
+                    emitted = emittedUrls,
+                    callback = callback
+                )
+                if (ok) {
                     found = true
+                    continue
                 }
-                continue
             }
 
             if (loadExtractor(embedUrl, fixedData, subtitleCallback, callback)) {
