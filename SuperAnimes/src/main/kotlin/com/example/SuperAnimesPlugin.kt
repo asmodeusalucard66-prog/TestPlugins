@@ -7,6 +7,6 @@ import android.content.Context
 @CloudstreamPlugin
 class SuperAnimesPlugin: Plugin() {
     override fun load(context: Context) {
-        registerMainAPI(SuperAnimesProvider())
+        registerMainAPI(GashitaProvider())
     }
 }
