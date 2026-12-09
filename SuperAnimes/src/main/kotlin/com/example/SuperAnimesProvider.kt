@@ -257,19 +257,21 @@ class GashitaProvider : MainAPI() {
         val normalized = html.replace("\\/", "/").replace("&amp;", "&")
         val found = linkedSetOf<String>()
 
-        // 1. Prioridade máxima: var vid = "..."
-        Regex("""\bvar\s+vid\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+        Regex("""\bvar\s+vid\s*=\s*["']([^"']+\.mp4[^"']*)["']""", RegexOption.IGNORE_CASE)
             .findAll(normalized)
             .mapNotNull { fixUrlNull(it.groupValues[1]) }
             .forEach { found.add(it) }
 
-        // 2. Fallback para cloudflarestorage.com direto no HTML
-        Regex("""https?://[^\s"'<>\\()]*cloudflarestorage\.com[^\s"'<>\\()]*\.mp4[^\s"'<>\\()]*""", RegexOption.IGNORE_CASE)
+        Regex("""https?://[^\s"'<>\\()]*r2\.cloudflarestorage\.com[^\s"'<>\\()]*\.mp4[^\s"'<>\\()]*""", RegexOption.IGNORE_CASE)
             .findAll(normalized)
             .mapNotNull { fixUrlNull(it.value) }
             .forEach { found.add(it) }
 
-        // 3. Fallback genérico ignorando mp4 de publicidade/erro
+        Regex("""https?://[^\s"'<>\\()]*merceriadajoanasd21\.online[^\s"'<>\\()]*\.mp4[^\s"'<>\\()]*""", RegexOption.IGNORE_CASE)
+            .findAll(normalized)
+            .mapNotNull { fixUrlNull(it.value) }
+            .forEach { found.add(it) }
+
         if (found.isEmpty()) {
             Regex("""https?://[^\s"'<>\\()]+(?:\.m3u8|\.mp4)[^\s"'<>\\()]*""", RegexOption.IGNORE_CASE)
                 .findAll(normalized)
@@ -289,12 +291,12 @@ class GashitaProvider : MainAPI() {
         val normalized = html.replace("\\/", "/").replace("&amp;", "&")
         val urls = linkedSetOf<String>()
 
-        Regex("""https?://[^\s"'\\()]*playerricas\.php[^\s"'\\()]*""", RegexOption.IGNORE_CASE)
+        Regex("""https?://[^\s"'<>\\()]*playerricas\.php[^\s"'<>\\()]*""", RegexOption.IGNORE_CASE)
             .findAll(normalized)
             .mapNotNull { fixUrlNull(it.value) }
             .forEach { urls.add(it) }
 
-        Regex("""\x3ciframe[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+        Regex("""<iframe[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
             .findAll(normalized)
             .mapNotNull { fixUrlNull(it.groupValues[1]) }
             .filterNot {
@@ -321,13 +323,12 @@ class GashitaProvider : MainAPI() {
 
         val initialCandidates = collectPlayerUrlsFromHtml(epHtml)
         val playerricasUrls = linkedSetOf<String>()
-        var wrapperReferer = "$mainUrl/"
+        var wrapperReferer = ""
 
         for (candidate in initialCandidates) {
             if (candidate.contains("playerricas.php", ignoreCase = true)) {
                 playerricasUrls.add(candidate)
             } else {
-                // Entra no iframe wrapper (ex: coempregos.com.br/v/vagas/...) para buscar o playerricas.php
                 val wrapperResp = runCatching {
                     app.get(candidate, headers = defaultHeaders + mapOf("Referer" to epUrl))
                 }.getOrNull() ?: continue
@@ -339,7 +340,6 @@ class GashitaProvider : MainAPI() {
             }
         }
 
-        // Mapa: streamUrl -> qualityHint
         val resolvedStreams = linkedMapOf<String, String>()
 
         for (pUrl in playerricasUrls) {
@@ -349,10 +349,11 @@ class GashitaProvider : MainAPI() {
                 continue
             }
 
+            val refForPlayer = wrapperReferer.ifBlank { epUrl }
             val playerResp = runCatching {
                 app.get(
                     pUrl,
-                    headers = defaultHeaders + mapOf("Referer" to wrapperReferer),
+                    headers = defaultHeaders + mapOf("Referer" to refForPlayer),
                     interceptor = cfInterceptor
                 )
             }.getOrNull() ?: continue
@@ -375,15 +376,16 @@ class GashitaProvider : MainAPI() {
 
             val finalReferer = when {
                 mediaUrl.contains("cloudflarestorage.com", ignoreCase = true) -> ""
-                wrapperReferer.startsWith("http") -> wrapperReferer
-                else -> hint
+                mediaUrl.contains("merceriadajoanasd21.online", ignoreCase = true) -> ""
+                wrapperReferer.startsWith("http") && !wrapperReferer.contains("gashita.info", true) -> wrapperReferer
+                else -> ""
             }
 
             val isHls = mediaUrl.contains(".m3u8", ignoreCase = true)
             val (qualityValue, qualityLabel) = when {
-                hint.contains("apphd", ignoreCase = true) -> Qualities.P1080.value to "FULLHD"
-                hint.contains("aphd", ignoreCase = true) -> Qualities.P720.value to "HD"
-                hint.contains("appsd", ignoreCase = true) || mediaUrl.contains("/iphoneb/", true) -> Qualities.P480.value to "SD"
+                hint.contains("apphd", ignoreCase = true) || mediaUrl.contains("/iphonec/", true) -> Qualities.P1080.value to "FULLHD 1080p"
+                hint.contains("aphd", ignoreCase = true) || mediaUrl.contains("/iphoneb/", true) -> Qualities.P720.value to "HD 720p"
+                hint.contains("appsd", ignoreCase = true) || mediaUrl.contains("/iphonea/", true) -> Qualities.P480.value to "SD 480p"
                 else -> Qualities.Unknown.value to if (isHls) "HLS" else "MP4"
             }
 
