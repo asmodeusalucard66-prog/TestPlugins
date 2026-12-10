@@ -176,12 +176,13 @@ class GashitaProvider : MainAPI() {
                 ?: doc.title().substringBefore(" - ")
         ).ifBlank { "Anime" }
 
-        val poster = fixUrlNull(
-            doc.selectFirst(".anime_capa img, .poster img, meta[property=og:image]")?.let { el ->
-                if (el.tagName().equals("meta", true)) el.attr("content")
-                else el.attr("data-src").ifBlank { el.attr("src") }
-            }
-        )
+        val posterEl = doc.selectFirst(".anime_capa img, .poster img, meta[property=og:image]")
+        val rawPoster: String? = when {
+            posterEl == null -> null
+            posterEl.tagName().equals("meta", true) -> posterEl.attr("content")
+            else -> posterEl.attr("data-src").ifBlank { posterEl.attr("src") }
+        }
+        val poster: String? = fixUrlNull(rawPoster)
 
         val synopsis = cleanText(
             doc.selectFirst(".anime_sinopse, .sinopse, .entry-content p")?.text()
