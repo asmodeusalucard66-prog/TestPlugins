@@ -11,6 +11,7 @@ import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.addDubStatus
 import com.lagradost.cloudstream3.addEpisodes
+import com.lagradost.cloudstream3.amap
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.fixUrl
 import com.lagradost.cloudstream3.fixUrlNull
@@ -42,10 +43,8 @@ class GashitaProvider : MainAPI() {
     )
 
     private val cfInterceptor by lazy { CloudflareKiller() }
-
     private val defaultUserAgent =
         "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Mobile Safari/537.36"
-
     private val defaultHeaders = mapOf(
         "User-Agent" to defaultUserAgent,
         "Referer" to "$mainUrl/"
@@ -58,12 +57,28 @@ class GashitaProvider : MainAPI() {
         "$mainUrl/tokusatsu" to "Tokusatsus"
     )
 
+    private data class PlayerCandidate(
+        val url: String,
+        val referer: String,
+        val qualityHint: String = ""
+    )
+
+    private data class StreamEntry(
+        val url: String,
+        val referer: String,
+        val qualityHint: String,
+        val qualityRank: Int
+    )
+
+    private fun normalizeHtml(raw: String): String {
+        return Parser.unescapeEntities(raw, false).replace("\\/", "/")
+    }
+
     private fun cleanText(raw: String): String {
         val unescaped = Parser.unescapeEntities(raw, false).trim()
         if (unescaped.isEmpty()) return ""
-        val fixedUtf8 = if (
-            unescaped.contains("Ã") || unescaped.contains("Â") || unescaped.contains("â")
-        ) {
+        val hasMojibake = Regex("""(?:Ã[£©¡³§ªº]|â€)""").containsMatchIn(unescaped)
+        val fixedUtf8 = if (hasMojibake) {
             runCatching {
                 String(unescaped.toByteArray(Charsets.ISO_8859_1), Charsets.UTF_8).trim()
             }.getOrDefault(unescaped)
@@ -112,10 +127,8 @@ class GashitaProvider : MainAPI() {
                 !clean.contains("blank", ignoreCase = true) &&
                 !clean.contains("gashita.info/media/videos/tmb/", ignoreCase = true)
         }
-
         val resolved = fixUrlNull(candidate)?.replace("http://", "https://")
         if (!resolved.isNullOrBlank()) return resolved
-
         return fallbackVideoId?.let { "https://cdn.rangocc.xyz/media/videos/tmb/$it/default.jpg" }
     }
 
@@ -172,14 +185,10 @@ class GashitaProvider : MainAPI() {
         return Regex("""/video/(\d+)""").find(href)?.groupValues?.getOrNull(1)?.toIntOrNull()
     }
 
-    private suspend fun parseEpisodesFromDoc(
-        docUrl: String,
-        visited: MutableSet<String>,
-        out: MutableList<Episode>
-    ) {
-        if (!visited.add(docUrl)) return
-        val doc = app.get(docUrl, headers = defaultHeaders, interceptor = cfInterceptor).document
+    private fun parseEpisodeItemsFromDoc(docUrl: String, html: String): List<Episode> {
+        val doc = Jsoup.parse(normalizeHtml(html), docUrl)
         val items = doc.select(".animepag_episodios_container .animepag_episodios_item")
+        val result = mutableListOf<Episode>()
         for (item in items) {
             val linkEl = item.selectFirst("a[href*='/video/']") ?: continue
             val epUrl = fixUrlNull(linkEl.attr("href")) ?: continue
@@ -193,8 +202,7 @@ class GashitaProvider : MainAPI() {
             val epName = cleanText(epTitleRaw).ifEmpty {
                 if (epNum != null) "Episódio $epNum" else "Episódio"
             }
-
-            out.add(
+            result.add(
                 newEpisode(epUrl) {
                     this.name = epName
                     this.episode = epNum
@@ -202,19 +210,23 @@ class GashitaProvider : MainAPI() {
                 }
             )
         }
+        return result
+    }
 
-        val nextPages = doc.select(".mContainer_pagination a[href]")
-            .mapNotNull { fixUrlNull(it.attr("href")) }
-            .filter { it.contains("/page/") && it !in visited }
-
-        for (nextUrl in nextPages) {
-            parseEpisodesFromDoc(nextUrl, visited, out)
+    private fun extractMaxPageNumber(baseUrl: String, docHtml: String): Int {
+        val doc = Jsoup.parse(normalizeHtml(docHtml), baseUrl)
+        val pageNums = doc.select(".mContainer_pagination a[href]").mapNotNull { el ->
+            val href = fixUrlNull(el.attr("href")) ?: return@mapNotNull null
+            Regex("""/page/(\d+)""", RegexOption.IGNORE_CASE).find(href)?.groupValues?.getOrNull(1)?.toIntOrNull()
         }
+        return pageNums.maxOrNull() ?: 1
     }
 
     override suspend fun load(url: String): LoadResponse {
         val cleanUrl = fixUrl(url)
-        val doc = app.get(cleanUrl, headers = defaultHeaders, interceptor = cfInterceptor).document
+        val firstResp = app.get(cleanUrl, headers = defaultHeaders, interceptor = cfInterceptor)
+        val firstHtml = firstResp.text
+        val doc = Jsoup.parse(normalizeHtml(firstHtml), cleanUrl)
         val rawTitle = doc.selectFirst(".anime_container_titulo")?.text()?.trim()
             ?: doc.selectFirst("h1, h2")?.text()?.trim()
             ?: name
@@ -228,8 +240,25 @@ class GashitaProvider : MainAPI() {
             .distinct()
 
         val episodes = mutableListOf<Episode>()
-        parseEpisodesFromDoc(cleanUrl, mutableSetOf(), episodes)
-        val distinctEpisodes = episodes.distinctBy { it.data }
+        episodes.addAll(parseEpisodeItemsFromDoc(cleanUrl, firstHtml))
+
+        val maxPage = extractMaxPageNumber(cleanUrl, firstHtml)
+        if (maxPage > 1) {
+            val baseTrimmed = cleanUrl.trimEnd('/')
+            val extraPageUrls = (2..maxPage).map { "$baseTrimmed/page/$it" }
+            val extraPages = extraPageUrls.amap { pageUrl ->
+                runCatching {
+                    app.get(pageUrl, headers = defaultHeaders, interceptor = cfInterceptor).text
+                }.getOrNull()?.let { pageHtml ->
+                    parseEpisodeItemsFromDoc(pageUrl, pageHtml)
+                }.orEmpty()
+            }
+            extraPages.forEach { episodes.addAll(it) }
+        }
+
+        val orderedEpisodes = episodes
+            .distinctBy { it.data }
+            .sortedBy { it.episode ?: Int.MAX_VALUE }
 
         val dub = isDubbed(cleanUrl, rawTitle)
         val title = cleanTitle(rawTitle)
@@ -248,7 +277,7 @@ class GashitaProvider : MainAPI() {
             }
             addEpisodes(
                 if (dub) DubStatus.Dubbed else DubStatus.Subbed,
-                distinctEpisodes
+                orderedEpisodes
             )
         }
     }
@@ -286,8 +315,54 @@ class GashitaProvider : MainAPI() {
             cleanPath.endsWith(".gif", ignoreCase = true)
     }
 
+    private fun isAdOrNoiseUrl(url: String): Boolean {
+        return url.contains("google", ignoreCase = true) ||
+            url.contains("doubleclick", ignoreCase = true) ||
+            url.contains("adtraffic", ignoreCase = true) ||
+            url.contains("taboola", ignoreCase = true) ||
+            url.contains("popads", ignoreCase = true) ||
+            url.contains("recaptcha", ignoreCase = true)
+    }
+
+    private fun detectQualityInfo(hint: String, mediaUrl: String): Pair<Int, String> {
+        val combined = "$hint $mediaUrl"
+        return when {
+            combined.contains("apphd", ignoreCase = true) ||
+                combined.contains("fullhd", ignoreCase = true) ||
+                combined.contains("1080", ignoreCase = true) ||
+                mediaUrl.contains("/iphonec/", ignoreCase = true) ->
+                Qualities.P1080.value to "FULLHD"
+
+            combined.contains("aphd", ignoreCase = true) ||
+                Regex("""\bhd\b""", RegexOption.IGNORE_CASE).containsMatchIn(hint) ||
+                combined.contains("720p", ignoreCase = true) ||
+                mediaUrl.contains("/iphoneb/", ignoreCase = true) ->
+                Qualities.P720.value to "HD"
+
+            combined.contains("appsd", ignoreCase = true) ||
+                Regex("""\bsd\b""", RegexOption.IGNORE_CASE).containsMatchIn(hint) ||
+                combined.contains("480p", ignoreCase = true) ||
+                mediaUrl.contains("/iphonea/", ignoreCase = true) ->
+                Qualities.P480.value to "SD"
+
+            else -> {
+                val isHls = mediaUrl.contains(".m3u8", ignoreCase = true)
+                Qualities.Unknown.value to if (isHls) "HLS" else "MP4"
+            }
+        }
+    }
+
+    private fun qualityRankOf(qualityValue: Int): Int {
+        return when (qualityValue) {
+            Qualities.P1080.value -> 3
+            Qualities.P720.value -> 2
+            Qualities.P480.value -> 1
+            else -> 0
+        }
+    }
+
     private fun extractVideosFromPlayerHtml(html: String): List<String> {
-        val normalized = html.replace("\\/", "/").replace("&amp;", "&")
+        val normalized = normalizeHtml(html)
         val found = linkedSetOf<String>()
 
         Regex("""\bvar\s+(?:vid|url|hls|stream|file)\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
@@ -336,34 +411,98 @@ class GashitaProvider : MainAPI() {
 
         return found
             .map { it.trim().trimEnd(',', ';', ')', ']', '"', '\'') }
-            .filterNot { it.isBlank() || isLikelyImageOrNoise(it) }
+            .filterNot { it.isBlank() || isLikelyImageOrNoise(it) || isAdOrNoiseUrl(it) }
             .distinct()
     }
 
-    private fun collectPlayerUrlsFromHtml(html: String): List<String> {
-        val normalized = html.replace("\\/", "/").replace("&amp;", "&")
-        val urls = linkedSetOf<String>()
+    private fun extractContextHint(el: Element): String {
+        val attrs = listOf(
+            el.attr("id"),
+            el.attr("class"),
+            el.attr("title"),
+            el.attr("data-quality"),
+            el.attr("data-label"),
+            el.attr("data-name"),
+            el.parent()?.attr("id").orEmpty(),
+            el.parent()?.attr("class").orEmpty(),
+            el.parent()?.text().orEmpty().take(40)
+        )
+        return attrs.filter { it.isNotBlank() }.joinToString(" ")
+    }
+
+    private fun collectPlayerCandidatesFromHtml(html: String, pageReferer: String): List<PlayerCandidate> {
+        val normalized = normalizeHtml(html)
+        val candidates = linkedMapOf<String, PlayerCandidate>()
+
+        fun addCandidate(rawUrl: String?, referer: String, hint: String) {
+            val fixed = fixUrlNull(rawUrl?.trim()) ?: return
+            if (fixed.isBlank() || isAdOrNoiseUrl(fixed) || isLikelyImageOrNoise(fixed)) return
+            val existing = candidates[fixed]
+            val mergedHint = listOfNotNull(existing?.qualityHint, hint)
+                .filter { it.isNotBlank() }
+                .distinct()
+                .joinToString(" ")
+            candidates[fixed] = PlayerCandidate(
+                url = fixed,
+                referer = existing?.referer?.ifBlank { referer } ?: referer,
+                qualityHint = mergedHint
+            )
+        }
 
         Regex("""https?://[^\s"'<>\\()]*playerricas\.php[^\s"'<>\\()]*""", RegexOption.IGNORE_CASE)
             .findAll(normalized)
-            .mapNotNull { fixUrlNull(it.value) }
-            .forEach { urls.add(it) }
+            .forEach { addCandidate(it.value, pageReferer, it.value) }
 
-        Jsoup.parse(normalized).select("iframe[src]").forEach { iframe ->
-            val src = fixUrlNull(iframe.attr("src"))
-            if (!src.isNullOrBlank() &&
-                !src.contains("google", true) &&
-                !src.contains("doubleclick", true) &&
-                !src.contains("adtraffic", true) &&
-                !src.contains("taboola", true) &&
-                !src.contains("popads", true) &&
-                !src.contains("recaptcha", true)
-            ) {
-                urls.add(src)
-            }
+        val doc = Jsoup.parse(normalized, pageReferer)
+        doc.select("iframe[src], iframe[data-src], [data-embed], [data-video], source[src]").forEach { el ->
+            val rawSrc = listOf(
+                el.attr("src"),
+                el.attr("data-src"),
+                el.attr("data-embed"),
+                el.attr("data-video")
+            ).firstOrNull { it.isNotBlank() }
+            addCandidate(rawSrc, pageReferer, extractContextHint(el))
         }
 
-        return urls.toList()
+        return candidates.values.toList()
+    }
+
+    private fun upsertStream(
+        map: LinkedHashMap<String, StreamEntry>,
+        mediaUrl: String,
+        referer: String,
+        qualityHint: String
+    ) {
+        val cleanUrl = mediaUrl.trim().trimEnd(',', ';', ')', ']', '"', '\'')
+        if (cleanUrl.isBlank() || isLikelyImageOrNoise(cleanUrl) || isAdOrNoiseUrl(cleanUrl)) return
+
+        val (qVal, _) = detectQualityInfo(qualityHint, cleanUrl)
+        val newRank = qualityRankOf(qVal)
+        val existing = map[cleanUrl]
+
+        if (existing == null) {
+            map[cleanUrl] = StreamEntry(
+                url = cleanUrl,
+                referer = referer,
+                qualityHint = qualityHint,
+                qualityRank = newRank
+            )
+        } else {
+            val mergedHint = listOf(existing.qualityHint, qualityHint)
+                .filter { it.isNotBlank() }
+                .distinct()
+                .joinToString(" ")
+            val shouldUpgrade = newRank > existing.qualityRank ||
+                (existing.referer.isBlank() && referer.isNotBlank())
+            if (shouldUpgrade) {
+                map[cleanUrl] = StreamEntry(
+                    url = cleanUrl,
+                    referer = referer.ifBlank { existing.referer },
+                    qualityHint = mergedHint,
+                    qualityRank = maxOf(existing.qualityRank, newRank)
+                )
+            }
+        }
     }
 
     override suspend fun loadLinks(
@@ -374,76 +513,115 @@ class GashitaProvider : MainAPI() {
     ): Boolean {
         val epUrl = fixUrl(data)
         val epResponse = app.get(epUrl, headers = defaultHeaders, interceptor = cfInterceptor)
-        val epHtml = epResponse.text.replace("\\/", "/").replace("&amp;", "&")
+        val epHtml = normalizeHtml(epResponse.text)
 
-        val initialCandidates = collectPlayerUrlsFromHtml(epHtml)
-        val playerricasUrls = linkedSetOf<String>()
-        var wrapperReferer = ""
+        val initialCandidates = collectPlayerCandidatesFromHtml(epHtml, epUrl)
+        val directPlayers = linkedMapOf<String, PlayerCandidate>()
+        val wrapperCandidates = mutableListOf<PlayerCandidate>()
 
         for (candidate in initialCandidates) {
-            if (candidate.contains("playerricas.php", ignoreCase = true)) {
-                playerricasUrls.add(candidate)
+            if (candidate.url.contains("playerricas.php", ignoreCase = true)) {
+                directPlayers[candidate.url] = candidate
             } else {
-                val wrapperResp = runCatching {
-                    app.get(candidate, headers = defaultHeaders + mapOf("Referer" to epUrl))
-                }.getOrNull() ?: continue
-
-                wrapperReferer = candidate
-                collectPlayerUrlsFromHtml(wrapperResp.text)
-                    .filter { it.contains("playerricas.php", ignoreCase = true) }
-                    .forEach { playerricasUrls.add(it) }
+                wrapperCandidates.add(candidate)
             }
         }
 
-        val resolvedStreams = linkedMapOf<String, String>()
+        val resolvedStreams = linkedMapOf<String, StreamEntry>()
 
-        // 1. Prioriza o que vier dentro dos players/wrappers (ex.: iframe content1 -> playerricas.php)
-        for (pUrl in playerricasUrls) {
-            val fromParam = extractUrlQueryParam(pUrl, "url")
-            if (!fromParam.isNullOrBlank() && !isLikelyImageOrNoise(fromParam)) {
-                resolvedStreams.putIfAbsent(fromParam, pUrl)
-            }
-
-            val refForPlayer = wrapperReferer.ifBlank { epUrl }
-            val playerResp = runCatching {
+        // 1. Resolve wrappers em paralelo, mantendo fallback direto caso o embed não seja playerricas
+        val resolvedFromWrappers = wrapperCandidates.amap { wrapper ->
+            val wrapperResp = runCatching {
                 app.get(
-                    pUrl,
-                    headers = defaultHeaders + mapOf("Referer" to refForPlayer),
+                    wrapper.url,
+                    headers = defaultHeaders + mapOf("Referer" to wrapper.referer),
                     interceptor = cfInterceptor
                 )
-            }.getOrNull() ?: continue
+            }.getOrNull() ?: return@amap emptyList<PlayerCandidate>()
 
-            extractVideosFromPlayerHtml(playerResp.text).forEach { mediaUrl ->
-                resolvedStreams.putIfAbsent(mediaUrl, pUrl)
+            val children = collectPlayerCandidatesFromHtml(wrapperResp.text, wrapper.url)
+            if (children.isEmpty()) {
+                val directVideos = extractVideosFromPlayerHtml(wrapperResp.text)
+                synchronized(resolvedStreams) {
+                    directVideos.forEach { mediaUrl ->
+                        upsertStream(resolvedStreams, mediaUrl, wrapper.url, wrapper.qualityHint)
+                    }
+                }
+                emptyList()
+            } else {
+                children.map { child ->
+                    val childHint = listOf(wrapper.qualityHint, child.qualityHint)
+                        .filter { it.isNotBlank() }
+                        .distinct()
+                        .joinToString(" ")
+                    child.copy(referer = wrapper.url, qualityHint = childHint)
+                }
+            }
+        }.flatten()
+
+        for (player in resolvedFromWrappers) {
+            val prev = directPlayers[player.url]
+            if (prev == null) {
+                directPlayers[player.url] = player
+            } else {
+                val mergedHint = listOf(prev.qualityHint, player.qualityHint)
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                    .joinToString(" ")
+                directPlayers[player.url] = prev.copy(
+                    referer = prev.referer.ifBlank { player.referer },
+                    qualityHint = mergedHint
+                )
             }
         }
 
-        // 2. Complementa sempre com o que já veio direto no epHtml (ex.: var url -> videohls.php?d=...)
-        val epFallbackHint = wrapperReferer.ifBlank { epUrl }
-        extractVideosFromPlayerHtml(epHtml).forEach { mediaUrl ->
-            resolvedStreams.putIfAbsent(mediaUrl, epFallbackHint)
+        val playerList = directPlayers.values.toList()
+
+        // 2. Resolve players finais em paralelo (extrai ?url= se existir E sempre inspeciona o HTML do player)
+        val playerHtmlList = playerList.amap { p ->
+            val html = runCatching {
+                app.get(
+                    p.url,
+                    headers = defaultHeaders + mapOf("Referer" to p.referer.ifBlank { epUrl }),
+                    interceptor = cfInterceptor
+                ).text
+            }.getOrNull().orEmpty()
+            p to html
         }
+
+        for ((p, html) in playerHtmlList) {
+            val combinedHint = listOf(p.qualityHint, p.url).filter { it.isNotBlank() }.joinToString(" ")
+            val fromParam = extractUrlQueryParam(p.url, "url")
+            if (!fromParam.isNullOrBlank() && !isLikelyImageOrNoise(fromParam)) {
+                upsertStream(resolvedStreams, fromParam, p.url, combinedHint)
+            }
+            if (html.isNotBlank()) {
+                extractVideosFromPlayerHtml(html).forEach { mediaUrl ->
+                    upsertStream(resolvedStreams, mediaUrl, p.url, combinedHint)
+                }
+            }
+        }
+
+        // 3. Complementa com links diretos presentes no epHtml (ex.: var url -> videohls.php?d=...)
+        extractVideosFromPlayerHtml(epHtml).forEach { mediaUrl ->
+            upsertStream(resolvedStreams, mediaUrl, epUrl, "")
+        }
+
+        // 4. Ordena do maior rank de qualidade para o menor (FULLHD -> HD -> SD -> MP4/HLS)
+        val sortedEntries = resolvedStreams.values.sortedByDescending { it.qualityRank }
 
         var emitted = false
-        for ((mediaUrl, hint) in resolvedStreams) {
-            if (isLikelyImageOrNoise(mediaUrl)) continue
+        for (entry in sortedEntries) {
+            val mediaUrl = entry.url
+            if (isLikelyImageOrNoise(mediaUrl) || isAdOrNoiseUrl(mediaUrl)) continue
 
             val isHls = mediaUrl.contains(".m3u8", ignoreCase = true)
-            val (qualityValue, qualityLabel) = when {
-                hint.contains("apphd", ignoreCase = true) || mediaUrl.contains("/iphonec/", true) ->
-                    Qualities.P1080.value to "FULLHD"
-                hint.contains("aphd", ignoreCase = true) || mediaUrl.contains("/iphoneb/", true) ->
-                    Qualities.P720.value to "HD"
-                hint.contains("appsd", ignoreCase = true) || mediaUrl.contains("/iphonea/", true) ->
-                    Qualities.P480.value to "SD"
-                else ->
-                    Qualities.Unknown.value to if (isHls) "HLS" else "MP4"
-            }
+            val (qualityValue, qualityLabel) = detectQualityInfo(entry.qualityHint, mediaUrl)
 
             val streamReferer = if (mediaUrl.contains("cloudflarestorage.com", ignoreCase = true)) {
                 ""
             } else {
-                hint.takeIf { it.startsWith("http", ignoreCase = true) } ?: "$mainUrl/"
+                entry.referer.takeIf { it.startsWith("http", ignoreCase = true) } ?: "$mainUrl/"
             }
 
             val headers = buildMap {
