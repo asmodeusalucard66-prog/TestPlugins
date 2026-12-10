@@ -163,7 +163,7 @@ class GashitaProvider : MainAPI() {
 
             newAnimeSearchResponse(title, href, TvType.Anime) {
                 this.posterUrl = poster
-                addDubStatus(isDub = isDub, isSub = !isDub)
+                addDubStatus(dubExist = isDub, subExist = !isDub)
             }
         }.distinctBy { it.url }
     }
