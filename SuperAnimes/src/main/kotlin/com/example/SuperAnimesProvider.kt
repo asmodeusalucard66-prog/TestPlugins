@@ -271,11 +271,26 @@ class GashitaProvider : MainAPI() {
         return null
     }
 
+    private fun isLikelyImageOrNoise(url: String): Boolean {
+        val cleanPath = url.substringBefore("?").substringBefore("#")
+        return url.contains("errorfile.mp4", ignoreCase = true) ||
+            url.contains("publicidade", ignoreCase = true) ||
+            url.contains("popads", ignoreCase = true) ||
+            url.contains("ads.", ignoreCase = true) ||
+            url.contains("/tmb/", ignoreCase = true) ||
+            url.contains("/img/", ignoreCase = true) ||
+            cleanPath.endsWith(".jpg", ignoreCase = true) ||
+            cleanPath.endsWith(".jpeg", ignoreCase = true) ||
+            cleanPath.endsWith(".png", ignoreCase = true) ||
+            cleanPath.endsWith(".webp", ignoreCase = true) ||
+            cleanPath.endsWith(".gif", ignoreCase = true)
+    }
+
     private fun extractVideosFromPlayerHtml(html: String): List<String> {
         val normalized = html.replace("\\/", "/").replace("&amp;", "&")
         val found = linkedSetOf<String>()
 
-        Regex("""\bvar\s+(?:vid|url)\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+        Regex("""\bvar\s+(?:vid|url|hls|stream|file)\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
             .findAll(normalized)
             .forEach { match ->
                 val rawUrl = match.groupValues[1].trim()
@@ -299,7 +314,7 @@ class GashitaProvider : MainAPI() {
             .mapNotNull { fixUrlNull(it.value) }
             .forEach { found.add(it) }
 
-        Regex("""api\.anivideo\.fun/videohls\.php\?[^"'\s<>\\]*\bd=([^&"'\s<>\\]+)""", RegexOption.IGNORE_CASE)
+        Regex("""videohls\.php\?[^"'\s<>\\]*\bd=([^&"'\s<>\\]+)""", RegexOption.IGNORE_CASE)
             .findAll(normalized)
             .forEach { match ->
                 val rawD = match.groupValues[1]
@@ -316,15 +331,13 @@ class GashitaProvider : MainAPI() {
             Regex("""https?://[^\s"'<>\\()]+(?:\.m3u8|\.mp4)[^\s"'<>\\()]*""", RegexOption.IGNORE_CASE)
                 .findAll(normalized)
                 .mapNotNull { fixUrlNull(it.value) }
-                .filterNot {
-                    it.contains("errorfile.mp4", true) ||
-                        it.contains("publicidade", true) ||
-                        it.contains("ads.", true)
-                }
                 .forEach { found.add(it) }
         }
 
-        return found.toList()
+        return found
+            .map { it.trim().trimEnd(',', ';', ')', ']', '"', '\'') }
+            .filterNot { it.isBlank() || isLikelyImageOrNoise(it) }
+            .distinct()
     }
 
     private fun collectPlayerUrlsFromHtml(html: String): List<String> {
@@ -384,11 +397,11 @@ class GashitaProvider : MainAPI() {
 
         val resolvedStreams = linkedMapOf<String, String>()
 
+        // 1. Prioriza o que vier dentro dos players/wrappers (ex.: iframe content1 -> playerricas.php)
         for (pUrl in playerricasUrls) {
             val fromParam = extractUrlQueryParam(pUrl, "url")
-            if (!fromParam.isNullOrBlank()) {
+            if (!fromParam.isNullOrBlank() && !isLikelyImageOrNoise(fromParam)) {
                 resolvedStreams.putIfAbsent(fromParam, pUrl)
-                continue
             }
 
             val refForPlayer = wrapperReferer.ifBlank { epUrl }
@@ -405,16 +418,15 @@ class GashitaProvider : MainAPI() {
             }
         }
 
-        if (resolvedStreams.isEmpty()) {
-            extractVideosFromPlayerHtml(epHtml).forEach { mediaUrl ->
-                resolvedStreams.putIfAbsent(mediaUrl, epUrl)
-            }
+        // 2. Complementa sempre com o que já veio direto no epHtml (ex.: var url -> videohls.php?d=...)
+        val epFallbackHint = wrapperReferer.ifBlank { epUrl }
+        extractVideosFromPlayerHtml(epHtml).forEach { mediaUrl ->
+            resolvedStreams.putIfAbsent(mediaUrl, epFallbackHint)
         }
 
         var emitted = false
         for ((mediaUrl, hint) in resolvedStreams) {
-            if (mediaUrl.contains("gashita.info/media/videos/tmb/", ignoreCase = true)) continue
-            if (mediaUrl.contains("gashita.info/img/", ignoreCase = true)) continue
+            if (isLikelyImageOrNoise(mediaUrl)) continue
 
             val isHls = mediaUrl.contains(".m3u8", ignoreCase = true)
             val (qualityValue, qualityLabel) = when {
