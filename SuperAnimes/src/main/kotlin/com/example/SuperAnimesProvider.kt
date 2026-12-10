@@ -24,6 +24,7 @@ import com.lagradost.cloudstream3.newHomePageResponse
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.Qualities
+import com.lagradost.cloudstream3.utils.newExtractorLink
 import java.net.URLDecoder
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
@@ -32,6 +33,7 @@ import org.jsoup.parser.Parser
 class GashitaProvider : MainAPI() {
     override var mainUrl = "https://www.gashita.info"
     override var name = "Gashita"
+    override var lang = "pt-br"
     override val hasMainPage = true
     override val hasQuickSearch = false
     override val hasChromecastSupport = true
@@ -44,7 +46,7 @@ class GashitaProvider : MainAPI() {
 
     private val cfInterceptor by lazy { CloudflareKiller() }
     private val defaultUserAgent =
-        "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Mobile Safari/537.36"
+        "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Mobile Safari/537.36"
     private val defaultHeaders = mapOf(
         "User-Agent" to defaultUserAgent,
         "Referer" to "$mainUrl/"
@@ -67,11 +69,24 @@ class GashitaProvider : MainAPI() {
         val url: String,
         val referer: String,
         val qualityHint: String,
-        val qualityRank: Int
+        val qualityRank: Int,
+        val metaLabel: String = ""
     )
 
+    private fun stripPlayerErrorTemplates(rawHtml: String): String {
+        val withoutAssignment = rawHtml.replace(
+            Regex("""anivideo_next_error_player\s*=\s*["'][\s\S]*?["']\s*;?""", RegexOption.IGNORE_CASE),
+            ""
+        )
+        return withoutAssignment.replace(
+            Regex("""https?://[^\s"'<>]*atri-my-dear-moments[^\s"'<>]*""", RegexOption.IGNORE_CASE),
+            ""
+        )
+    }
+
     private fun normalizeHtml(raw: String): String {
-        return Parser.unescapeEntities(raw, false).replace("\\/", "/")
+        val stripped = stripPlayerErrorTemplates(raw)
+        return Parser.unescapeEntities(stripped, false).replace("\\/", "/")
     }
 
     private fun cleanText(raw: String): String {
@@ -94,6 +109,12 @@ class GashitaProvider : MainAPI() {
             .replace(Regex("""\s*-\s*Dublado\s*$""", RegexOption.IGNORE_CASE), "")
             .trim()
             .ifEmpty { cleaned }
+    }
+
+    private fun cleanPais(rawPais: String?): String? {
+        if (rawPais.isNullOrBlank()) return null
+        val cleaned = rawPais.replace(Regex("""^(?:pais=)+""", RegexOption.IGNORE_CASE), "").trim()
+        return cleaned.ifBlank { null }
     }
 
     private fun isDubbed(url: String, title: String): Boolean {
@@ -300,9 +321,27 @@ class GashitaProvider : MainAPI() {
         return null
     }
 
+    private fun extractRawQueryParam(fullUrl: String, paramName: String): String? {
+        val queryPart = fullUrl.substringAfter("?", "").substringBefore("#")
+        if (queryPart.isEmpty()) return null
+        for (pair in queryPart.split("&")) {
+            val idx = pair.indexOf("=")
+            if (idx <= 0) continue
+            val key = pair.substring(0, idx)
+            if (key.equals(paramName, ignoreCase = true)) {
+                val rawVal = pair.substring(idx + 1)
+                return runCatching {
+                    URLDecoder.decode(rawVal, Charsets.UTF_8.name())
+                }.getOrDefault(rawVal).trim().ifBlank { null }
+            }
+        }
+        return null
+    }
+
     private fun isLikelyImageOrNoise(url: String): Boolean {
         val cleanPath = url.substringBefore("?").substringBefore("#")
         return url.contains("errorfile.mp4", ignoreCase = true) ||
+            url.contains("atri-my-dear-moments", ignoreCase = true) ||
             url.contains("publicidade", ignoreCase = true) ||
             url.contains("popads", ignoreCase = true) ||
             url.contains("ads.", ignoreCase = true) ||
@@ -454,7 +493,7 @@ class GashitaProvider : MainAPI() {
             .forEach { addCandidate(it.value, pageReferer, it.value) }
 
         val doc = Jsoup.parse(normalized, pageReferer)
-        doc.select("iframe[src], iframe[data-src], [data-embed], [data-video], source[src]").forEach { el ->
+        doc.select("iframe#content1, iframe[src], iframe[data-src], [data-embed], [data-video], source[src]").forEach { el ->
             val rawSrc = listOf(
                 el.attr("src"),
                 el.attr("data-src"),
@@ -467,11 +506,18 @@ class GashitaProvider : MainAPI() {
         return candidates.values.toList()
     }
 
+    private fun buildPlayerricasMeta(playerUrl: String): String {
+        val nameParam = extractRawQueryParam(playerUrl, "name")
+        val paisParam = cleanPais(extractRawQueryParam(playerUrl, "pais"))
+        return listOfNotNull(nameParam, paisParam).joinToString(" | ")
+    }
+
     private fun upsertStream(
         map: LinkedHashMap<String, StreamEntry>,
         mediaUrl: String,
         referer: String,
-        qualityHint: String
+        qualityHint: String,
+        metaLabel: String = ""
     ) {
         val cleanUrl = mediaUrl.trim().trimEnd(',', ';', ')', ']', '"', '\'')
         if (cleanUrl.isBlank() || isLikelyImageOrNoise(cleanUrl) || isAdOrNoiseUrl(cleanUrl)) return
@@ -485,21 +531,25 @@ class GashitaProvider : MainAPI() {
                 url = cleanUrl,
                 referer = referer,
                 qualityHint = qualityHint,
-                qualityRank = newRank
+                qualityRank = newRank,
+                metaLabel = metaLabel
             )
         } else {
             val mergedHint = listOf(existing.qualityHint, qualityHint)
                 .filter { it.isNotBlank() }
                 .distinct()
                 .joinToString(" ")
+            val mergedMeta = existing.metaLabel.ifBlank { metaLabel }
             val shouldUpgrade = newRank > existing.qualityRank ||
-                (existing.referer.isBlank() && referer.isNotBlank())
+                (existing.referer.isBlank() && referer.isNotBlank()) ||
+                (existing.metaLabel.isBlank() && metaLabel.isNotBlank())
             if (shouldUpgrade) {
                 map[cleanUrl] = StreamEntry(
                     url = cleanUrl,
                     referer = referer.ifBlank { existing.referer },
                     qualityHint = mergedHint,
-                    qualityRank = maxOf(existing.qualityRank, newRank)
+                    qualityRank = maxOf(existing.qualityRank, newRank),
+                    metaLabel = mergedMeta
                 )
             }
         }
@@ -529,7 +579,6 @@ class GashitaProvider : MainAPI() {
 
         val resolvedStreams = linkedMapOf<String, StreamEntry>()
 
-        // 1. Resolve wrappers em paralelo, mantendo fallback direto caso o embed não seja playerricas
         val resolvedFromWrappers = wrapperCandidates.amap { wrapper ->
             val wrapperResp = runCatching {
                 app.get(
@@ -577,7 +626,6 @@ class GashitaProvider : MainAPI() {
 
         val playerList = directPlayers.values.toList()
 
-        // 2. Resolve players finais em paralelo (extrai ?url= se existir E sempre inspeciona o HTML do player)
         val playerHtmlList = playerList.amap { p ->
             val html = runCatching {
                 app.get(
@@ -591,23 +639,22 @@ class GashitaProvider : MainAPI() {
 
         for ((p, html) in playerHtmlList) {
             val combinedHint = listOf(p.qualityHint, p.url).filter { it.isNotBlank() }.joinToString(" ")
+            val meta = buildPlayerricasMeta(p.url)
             val fromParam = extractUrlQueryParam(p.url, "url")
             if (!fromParam.isNullOrBlank() && !isLikelyImageOrNoise(fromParam)) {
-                upsertStream(resolvedStreams, fromParam, p.url, combinedHint)
+                upsertStream(resolvedStreams, fromParam, p.url, combinedHint, meta)
             }
             if (html.isNotBlank()) {
                 extractVideosFromPlayerHtml(html).forEach { mediaUrl ->
-                    upsertStream(resolvedStreams, mediaUrl, p.url, combinedHint)
+                    upsertStream(resolvedStreams, mediaUrl, p.url, combinedHint, meta)
                 }
             }
         }
 
-        // 3. Complementa com links diretos presentes no epHtml (ex.: var url -> videohls.php?d=...)
         extractVideosFromPlayerHtml(epHtml).forEach { mediaUrl ->
             upsertStream(resolvedStreams, mediaUrl, epUrl, "")
         }
 
-        // 4. Ordena do maior rank de qualidade para o menor (FULLHD -> HD -> SD -> MP4/HLS)
         val sortedEntries = resolvedStreams.values.sortedByDescending { it.qualityRank }
 
         var emitted = false
@@ -624,23 +671,26 @@ class GashitaProvider : MainAPI() {
                 entry.referer.takeIf { it.startsWith("http", ignoreCase = true) } ?: "$mainUrl/"
             }
 
-            val headers = buildMap {
-                put("User-Agent", defaultUserAgent)
-                if (streamReferer.isNotBlank()) {
-                    put("Referer", streamReferer)
-                }
-            }
+            val finalName = listOf("${this.name} $qualityLabel", entry.metaLabel)
+                .filter { it.isNotBlank() }
+                .joinToString(" | ")
 
             callback.invoke(
-                ExtractorLink(
+                newExtractorLink(
                     source = this.name,
-                    name = "${this.name} $qualityLabel",
+                    name = finalName,
                     url = mediaUrl,
-                    referer = streamReferer,
-                    quality = qualityValue,
-                    type = if (isHls) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO,
-                    headers = headers
-                )
+                    type = if (isHls) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+                ) {
+                    this.referer = streamReferer
+                    this.headers = buildMap {
+                        put("User-Agent", defaultUserAgent)
+                        if (streamReferer.isNotBlank()) {
+                            put("Referer", streamReferer)
+                        }
+                    }
+                    this.quality = qualityValue
+                }
             )
             emitted = true
         }
