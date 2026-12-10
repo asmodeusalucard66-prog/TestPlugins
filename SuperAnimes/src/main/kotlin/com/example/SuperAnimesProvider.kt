@@ -1,42 +1,18 @@
 package com.example
 
-import com.lagradost.cloudstream3.DubStatus
-import com.lagradost.cloudstream3.Episode
-import com.lagradost.cloudstream3.LoadResponse
-import com.lagradost.cloudstream3.MainAPI
-import com.lagradost.cloudstream3.MainPageRequest
-import com.lagradost.cloudstream3.SearchResponse
-import com.lagradost.cloudstream3.ShowStatus
-import com.lagradost.cloudstream3.SubtitleFile
-import com.lagradost.cloudstream3.TvType
-import com.lagradost.cloudstream3.addDubStatus
-import com.lagradost.cloudstream3.addEpisodes
-import com.lagradost.cloudstream3.amap
-import com.lagradost.cloudstream3.app
-import com.lagradost.cloudstream3.fixUrl
-import com.lagradost.cloudstream3.fixUrlNull
-import com.lagradost.cloudstream3.mainPageOf
+import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.network.CloudflareKiller
-import com.lagradost.cloudstream3.newAnimeLoadResponse
-import com.lagradost.cloudstream3.newAnimeSearchResponse
-import com.lagradost.cloudstream3.newEpisode
-import com.lagradost.cloudstream3.newHomePageResponse
-import com.lagradost.cloudstream3.utils.ExtractorLink
-import com.lagradost.cloudstream3.utils.ExtractorLinkType
-import com.lagradost.cloudstream3.utils.Qualities
-import com.lagradost.cloudstream3.utils.newExtractorLink
-import java.net.URLDecoder
+import com.lagradost.cloudstream3.utils.*
 import org.jsoup.Jsoup
-import org.jsoup.nodes.Element
+import org.jsoup.nodes.Document
 import org.jsoup.parser.Parser
+import java.net.URLDecoder
 
 class GashitaProvider : MainAPI() {
     override var mainUrl = "https://www.gashita.info"
     override var name = "Gashita"
-    override var lang = "pt-br"
     override val hasMainPage = true
-    override val hasQuickSearch = false
-    override val hasChromecastSupport = true
+    override var lang = "pt-br"
     override val hasDownloadSupport = true
     override val supportedTypes = setOf(
         TvType.Anime,
@@ -44,514 +20,437 @@ class GashitaProvider : MainAPI() {
         TvType.OVA
     )
 
-    private val cfInterceptor by lazy { CloudflareKiller() }
+    private val cloudflareKiller by lazy { CloudflareKiller() }
+
     private val defaultUserAgent =
         "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Mobile Safari/537.36"
+
     private val defaultHeaders = mapOf(
         "User-Agent" to defaultUserAgent,
-        "Referer" to "$mainUrl/"
+        "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language" to "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7"
     )
 
     override val mainPage = mainPageOf(
-        "$mainUrl/anime" to "Animes",
-        "$mainUrl/animes-dublado" to "Animes Dublados",
-        "$mainUrl/donghua" to "DongHuas",
-        "$mainUrl/tokusatsu" to "Tokusatsus"
+        "$mainUrl/animes" to "Animes",
+        "$mainUrl/animes-dublados" to "Animes Dublados",
+        "$mainUrl/animes-legendados" to "Animes Legendados",
+        "$mainUrl/filmes" to "Filmes",
+        "$mainUrl/lancamentos" to "Lançamentos"
     )
 
     private data class PlayerCandidate(
         val url: String,
-        val referer: String,
-        val qualityHint: String = ""
+        val qualityHint: String,
+        val referer: String
     )
 
     private data class StreamEntry(
-        val url: String,
+        val mediaUrl: String,
         val referer: String,
-        val qualityHint: String,
-        val qualityRank: Int,
-        val metaLabel: String = ""
+        val qualityValue: Int,
+        val qualityLabel: String,
+        val isHls: Boolean
     )
 
-    private fun stripPlayerErrorTemplates(rawHtml: String): String {
-        val withoutAssignment = rawHtml.replace(
-            Regex("""anivideo_next_error_player\s*=\s*["'][\s\S]*?["']\s*;?""", RegexOption.IGNORE_CASE),
-            ""
-        )
-        return withoutAssignment.replace(
-            Regex("""https?://[^\s"'<>]*atri-my-dear-moments[^\s"'<>]*""", RegexOption.IGNORE_CASE),
-            ""
-        )
-    }
-
-    private fun normalizeHtml(raw: String): String {
-        val stripped = stripPlayerErrorTemplates(raw)
-        return Parser.unescapeEntities(stripped, false).replace("\\/", "/")
-    }
-
-    private fun cleanText(raw: String): String {
+    private fun cleanText(raw: String?): String {
+        if (raw.isNullOrBlank()) return ""
         val unescaped = Parser.unescapeEntities(raw, false).trim()
-        if (unescaped.isEmpty()) return ""
-        val hasMojibake = Regex("""(?:Ã[£©¡³§ªº]|â€)""").containsMatchIn(unescaped)
-        val fixedUtf8 = if (hasMojibake) {
+        val mojibakeRegex = Regex("""(?:Ã[£©¡³§ª­º¢]|â€[œ"™¦“”])""")
+        val fixedUtf8 = if (mojibakeRegex.containsMatchIn(unescaped)) {
             runCatching {
                 String(unescaped.toByteArray(Charsets.ISO_8859_1), Charsets.UTF_8).trim()
             }.getOrDefault(unescaped)
         } else {
             unescaped
         }
-        return Parser.unescapeEntities(fixedUtf8, false).trim()
+        return fixedUtf8.replace(Regex("""\s+"""), " ").trim()
     }
 
-    private fun cleanTitle(rawTitle: String): String {
-        val cleaned = cleanText(rawTitle)
-        return cleaned
-            .replace(Regex("""\s*-\s*Dublado\s*$""", RegexOption.IGNORE_CASE), "")
-            .trim()
-            .ifEmpty { cleaned }
+    private fun stripPlayerErrorTemplates(rawHtml: String): String {
+        val unescaped = Parser.unescapeEntities(rawHtml, false).replace("\\/", "/")
+        return unescaped
+            .replace(
+                Regex("""var\s+url\s*=\s*["'][^"']*atri-my-dear-moments[^"']*["']\s*;?""", RegexOption.IGNORE_CASE),
+                ""
+            )
+            .replace(
+                Regex("""["'][^"']*playerse_mp4_media[^"']*["']""", RegexOption.IGNORE_CASE),
+                "\"\""
+            )
     }
 
-    private fun cleanPais(rawPais: String?): String? {
-        if (rawPais.isNullOrBlank()) return null
-        val cleaned = rawPais.replace(Regex("""^(?:pais=)+""", RegexOption.IGNORE_CASE), "").trim()
-        return cleaned.ifBlank { null }
-    }
+    private suspend fun getDocumentSafe(url: String, referer: String = "$mainUrl/"): Document? {
+        val headers = defaultHeaders + mapOf("Referer" to referer)
+        val firstTry = runCatching {
+            app.get(url, headers = headers, allowRedirects = true)
+        }.getOrNull()
 
-    private fun isDubbed(url: String, title: String): Boolean {
-        return url.contains("/animes-dublado/", ignoreCase = true) ||
-            url.contains("/anime-dublado/", ignoreCase = true) ||
-            title.contains("- Dublado", ignoreCase = true)
-    }
+        if (firstTry != null && firstTry.code in 200..299 && firstTry.text.isNotBlank()) {
+            return Jsoup.parse(firstTry.text, url)
+        }
 
-    private fun extractVideoIdFromElement(el: Element?, href: String = ""): String? {
-        val rawHtml = el?.outerHtml().orEmpty()
-        Regex("""/media/videos/tmb/(\d+)""", RegexOption.IGNORE_CASE)
-            .find(rawHtml)?.groupValues?.getOrNull(1)?.let { return it }
-        Regex("""/video/(\d+)""", RegexOption.IGNORE_CASE)
-            .find(href)?.groupValues?.getOrNull(1)?.let { return it }
+        val cfTry = runCatching {
+            app.get(url, headers = headers, interceptor = cloudflareKiller, allowRedirects = true)
+        }.getOrNull()
+
+        if (cfTry != null && cfTry.text.isNotBlank()) {
+            return Jsoup.parse(cfTry.text, url)
+        }
         return null
     }
 
-    private fun resolveThumbUrl(imgEl: Element?, fallbackVideoId: String? = null): String? {
-        val candidate = listOfNotNull(
-            imgEl?.attr("data-original"),
-            imgEl?.attr("data-src"),
-            imgEl?.attr("data-lazy-src"),
-            imgEl?.attr("srcset")?.substringBefore(",")?.trim()?.substringBefore(" "),
-            imgEl?.attr("src")
-        ).firstOrNull { raw ->
-            val clean = raw.trim()
-            clean.isNotEmpty() &&
-                !clean.startsWith("data:", ignoreCase = true) &&
-                !clean.contains("thumb-off", ignoreCase = true) &&
-                !clean.contains("loading", ignoreCase = true) &&
-                !clean.contains("blank", ignoreCase = true) &&
-                !clean.contains("gashita.info/media/videos/tmb/", ignoreCase = true)
-        }
-        val resolved = fixUrlNull(candidate)?.replace("http://", "https://")
-        if (!resolved.isNullOrBlank()) return resolved
-        return fallbackVideoId?.let { "https://cdn.rangocc.xyz/media/videos/tmb/$it/default.jpg" }
-    }
-
-    private fun parseAnimeCard(item: Element): SearchResponse? {
-        val nameLink = item.selectFirst(".ani_loop_item_infos a.ani_loop_item_infos_nome")
-            ?: item.selectFirst(".ani_loop_item_img a[href]")
-            ?: return null
-        val href = fixUrlNull(nameLink.attr("href")) ?: return null
-        val rawTitle = nameLink.text().trim().ifEmpty {
-            item.selectFirst(".ani_loop_item_img img")?.attr("title")?.trim().orEmpty()
-        }
-        if (rawTitle.isEmpty()) return null
-        val imgEl = item.selectFirst(".ani_loop_item_img img")
-        val vidId = extractVideoIdFromElement(item, href)
-        val posterUrl = resolveThumbUrl(imgEl, vidId)
-        val dub = isDubbed(href, rawTitle)
-        val title = cleanTitle(rawTitle)
-
-        return newAnimeSearchResponse(title, href, TvType.Anime) {
-            this.posterUrl = posterUrl
-            addDubStatus(dubExist = dub, subExist = !dub)
-        }
-    }
-
-    override suspend fun getMainPage(
-        page: Int,
-        request: MainPageRequest
-    ) = run {
-        val targetUrl = if (page <= 1) {
+    override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
+        val pageUrl = if (page <= 1) {
             request.data
         } else {
-            "${request.data.trimEnd('/')}/page/$page"
+            val base = request.data.trimEnd('/')
+            "$base/page/$page"
         }
-        val doc = app.get(targetUrl, headers = defaultHeaders, interceptor = cfInterceptor).document
-        val items = doc.select(".lista_de_animes .ani_loop_item").mapNotNull { parseAnimeCard(it) }
-        val hasNext = doc.selectFirst(
-            ".mContainer_pagination a.next, .mContainer_pagination a[href*='/page/${page + 1}']"
-        ) != null
-        newHomePageResponse(request.name, items, hasNext)
+
+        val doc = getDocumentSafe(pageUrl) ?: return newHomePageResponse(request.name, emptyList())
+        val items = parseCatalogItems(doc)
+        return newHomePageResponse(
+            list = HomePageList(request.name, items, isHorizontalImages = false),
+            hasNext = items.isNotEmpty()
+        )
     }
 
     override suspend fun search(query: String): List<SearchResponse> {
-        val encodedQuery = query.trim().replace(" ", "+")
-        val url = "$mainUrl/busca?s=$encodedQuery&submit=Buscar"
-        val doc = app.get(url, headers = defaultHeaders, interceptor = cfInterceptor).document
-        return doc.select(".lista_de_animes .ani_loop_item").mapNotNull { parseAnimeCard(it) }
+        val encoded = java.net.URLEncoder.encode(query.trim(), "UTF-8")
+        val searchUrls = listOf(
+            "$mainUrl/search?q=$encoded",
+            "$mainUrl/?s=$encoded"
+        )
+        for (url in searchUrls) {
+            val doc = getDocumentSafe(url) ?: continue
+            val results = parseCatalogItems(doc)
+            if (results.isNotEmpty()) return results
+        }
+        return emptyList()
     }
 
-    private fun extractEpisodeNumber(title: String, viewsText: String, href: String): Int? {
-        Regex("""\bep(?:is[oó]dio)?\s*0*(\d+)""", RegexOption.IGNORE_CASE)
-            .find(title)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
-        Regex("""\bEP\s*0*(\d+)""", RegexOption.IGNORE_CASE)
-            .find(viewsText)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
-        return Regex("""/video/(\d+)""").find(href)?.groupValues?.getOrNull(1)?.toIntOrNull()
-    }
+    private fun parseCatalogItems(doc: Document): List<SearchResponse> {
+        val selectors = listOf(
+            ".ani_loop_item",
+            ".anime_item",
+            ".ultimos_episodios_item",
+            "article.item",
+            ".ml-item"
+        )
+        val elements = selectors.firstNotNullOfOrNull { sel ->
+            doc.select(sel).takeIf { it.isNotEmpty() }
+        } ?: return emptyList()
 
-    private fun parseEpisodeItemsFromDoc(docUrl: String, html: String): List<Episode> {
-        val doc = Jsoup.parse(normalizeHtml(html), docUrl)
-        val items = doc.select(".animepag_episodios_container .animepag_episodios_item")
-        val result = mutableListOf<Episode>()
-        for (item in items) {
-            val linkEl = item.selectFirst("a[href*='/video/']") ?: continue
-            val epUrl = fixUrlNull(linkEl.attr("href")) ?: continue
-            val epTitleRaw = linkEl.attr("title").trim().ifEmpty {
-                item.selectFirst(".animepag_episodios_item_nome")?.text()?.trim().orEmpty()
+        return elements.mapNotNull { el ->
+            val linkEl = el.selectFirst("a[href]") ?: return@mapNotNull null
+            val href = fixUrlNull(linkEl.attr("href")) ?: return@mapNotNull null
+            val titleRaw = linkEl.attr("title").ifBlank {
+                el.selectFirst("h2, h3, .title, .ani_titulo")?.text().orEmpty()
             }
-            val viewsText = item.selectFirst(".animepag_episodios_item_views")?.text()?.trim().orEmpty()
-            val videoId = extractVideoIdFromElement(item, epUrl)
-            val thumb = resolveThumbUrl(item.selectFirst("img"), videoId)
-            val epNum = extractEpisodeNumber(epTitleRaw, viewsText, epUrl)
-            val epName = cleanText(epTitleRaw).ifEmpty {
-                if (epNum != null) "Episódio $epNum" else "Episódio"
-            }
-            result.add(
-                newEpisode(epUrl) {
-                    this.name = epName
-                    this.episode = epNum
-                    this.posterUrl = thumb
-                }
+            val title = cleanText(titleRaw)
+            if (title.isBlank()) return@mapNotNull null
+
+            val imgEl = el.selectFirst("img")
+            val poster = fixUrlNull(
+                imgEl?.attr("data-src")?.ifBlank { null }
+                    ?: imgEl?.attr("data-lazy-src")?.ifBlank { null }
+                    ?: imgEl?.attr("src")
             )
-        }
-        return result
+
+            val isDub = title.contains("Dublado", ignoreCase = true) ||
+                href.contains("dublado", ignoreCase = true)
+
+            newAnimeSearchResponse(title, href, TvType.Anime) {
+                this.posterUrl = poster
+                addDubStatus(isDub = isDub, isSub = !isDub)
+            }
+        }.distinctBy { it.url }
     }
 
-    private fun extractMaxPageNumber(baseUrl: String, docHtml: String): Int {
-        val doc = Jsoup.parse(normalizeHtml(docHtml), baseUrl)
-        val pageNums = doc.select(".mContainer_pagination a[href]").mapNotNull { el ->
-            val href = fixUrlNull(el.attr("href")) ?: return@mapNotNull null
-            Regex("""/page/(\d+)""", RegexOption.IGNORE_CASE).find(href)?.groupValues?.getOrNull(1)?.toIntOrNull()
-        }
-        return pageNums.maxOrNull() ?: 1
-    }
+    override suspend fun load(url: String): LoadResponse? {
+        val doc = getDocumentSafe(url) ?: return null
 
-    override suspend fun load(url: String): LoadResponse {
-        val cleanUrl = fixUrl(url)
-        val firstResp = app.get(cleanUrl, headers = defaultHeaders, interceptor = cfInterceptor)
-        val firstHtml = firstResp.text
-        val doc = Jsoup.parse(normalizeHtml(firstHtml), cleanUrl)
-        val rawTitle = doc.selectFirst(".anime_container_titulo")?.text()?.trim()
-            ?: doc.selectFirst("h1, h2")?.text()?.trim()
-            ?: name
-        val posterUrl = resolveThumbUrl(doc.selectFirst(".anime_img img"))
-        val plot = doc.selectFirst(".sinopse_container_content")?.html()?.let { cleanText(it) }
-            ?.ifEmpty { null }
-        val infoText = cleanText(doc.select(".anime_info").text())
-        val genres = doc.select(".anime_info a[href*='/genero']")
+        val title = cleanText(
+            doc.selectFirst("h1, .anime_titulo, .entry-title")?.text()
+                ?: doc.title().substringBefore(" - ")
+        ).ifBlank { "Anime" }
+
+        val poster = fixUrlNull(
+            doc.selectFirst(".anime_capa img, .poster img, meta[property=og:image]")?.let { el ->
+                if (el.tagName().equals("meta", true)) el.attr("content")
+                else el.attr("data-src").ifBlank { el.attr("src") }
+            }
+        )
+
+        val synopsis = cleanText(
+            doc.selectFirst(".anime_sinopse, .sinopse, .entry-content p")?.text()
+        )
+
+        val tags = doc.select(".anime_generos a, .generos a, a[href*='/genero/']")
             .map { cleanText(it.text()) }
-            .filter { it.isNotEmpty() }
+            .filter { it.isNotBlank() }
             .distinct()
 
         val episodes = mutableListOf<Episode>()
-        episodes.addAll(parseEpisodeItemsFromDoc(cleanUrl, firstHtml))
+        if (url.contains("/video/", ignoreCase = true)) {
+            episodes.add(
+                newEpisode(url) {
+                    this.name = title
+                    this.episode = extractEpisodeNumber(title)
+                }
+            )
+        } else {
+            episodes.addAll(extractEpisodesFromDoc(doc))
 
-        val maxPage = extractMaxPageNumber(cleanUrl, firstHtml)
-        if (maxPage > 1) {
-            val baseTrimmed = cleanUrl.trimEnd('/')
-            val extraPageUrls = (2..maxPage).map { "$baseTrimmed/page/$it" }
-            val extraPages = extraPageUrls.amap { pageUrl ->
-                runCatching {
-                    app.get(pageUrl, headers = defaultHeaders, interceptor = cfInterceptor).text
-                }.getOrNull()?.let { pageHtml ->
-                    parseEpisodeItemsFromDoc(pageUrl, pageHtml)
-                }.orEmpty()
+            val maxPage = doc.select(".mContainer_pagination a[href], .pagination a[href]")
+                .mapNotNull { Regex("""/page/(\d+)""").find(it.attr("href"))?.groupValues?.get(1)?.toIntOrNull() }
+                .maxOrNull() ?: 1
+
+            if (maxPage > 1) {
+                val base = url.trimEnd('/')
+                val extraUrls = (2..maxPage.coerceAtMost(40)).map { "$base/page/$it" }
+                val extraEpisodes = extraUrls.amap { pUrl ->
+                    val pDoc = getDocumentSafe(pUrl, referer = url)
+                    if (pDoc != null) extractEpisodesFromDoc(pDoc) else emptyList()
+                }.flatten()
+                episodes.addAll(extraEpisodes)
             }
-            extraPages.forEach { episodes.addAll(it) }
         }
 
-        val orderedEpisodes = episodes
+        val sortedEpisodes = episodes
             .distinctBy { it.data }
             .sortedBy { it.episode ?: Int.MAX_VALUE }
 
-        val dub = isDubbed(cleanUrl, rawTitle)
-        val title = cleanTitle(rawTitle)
+        val isDub = title.contains("Dublado", ignoreCase = true) ||
+            url.contains("dublado", ignoreCase = true)
 
-        return newAnimeLoadResponse(title, cleanUrl, TvType.Anime) {
-            this.posterUrl = posterUrl
-            this.plot = plot
-            this.tags = genres
-            showStatus = if (
-                infoText.contains("Completo", ignoreCase = true) ||
-                infoText.contains("Finalizado", ignoreCase = true)
-            ) {
-                ShowStatus.Completed
-            } else {
-                ShowStatus.Ongoing
-            }
-            addEpisodes(
-                if (dub) DubStatus.Dubbed else DubStatus.Subbed,
-                orderedEpisodes
-            )
+        return newAnimeLoadResponse(title, url, TvType.Anime) {
+            this.posterUrl = poster
+            this.plot = synopsis
+            this.tags = tags
+            addEpisodes(if (isDub) DubStatus.Dubbed else DubStatus.Subbed, sortedEpisodes)
         }
     }
 
-    private fun extractUrlQueryParam(fullUrl: String, paramName: String): String? {
-        val queryPart = fullUrl.substringAfter("?", "").substringBefore("#")
-        if (queryPart.isEmpty()) return null
-        for (pair in queryPart.split("&")) {
-            val idx = pair.indexOf("=")
-            if (idx <= 0) continue
-            val key = pair.substring(0, idx)
-            if (key.equals(paramName, ignoreCase = true)) {
-                val rawVal = pair.substring(idx + 1)
-                val decoded = runCatching {
-                    URLDecoder.decode(rawVal, Charsets.UTF_8.name())
-                }.getOrDefault(rawVal)
-                return fixUrlNull(decoded.trim())
+    private fun extractEpisodesFromDoc(doc: Document): List<Episode> {
+        val epLinks = doc.select(
+            ".animepag_episodios_container a[href*='/video/'], " +
+                ".episodios_list a[href*='/video/'], " +
+                "a.ep_item[href*='/video/'], " +
+                "a[href*='/video/']"
+        )
+
+        return epLinks.mapNotNull { a ->
+            val href = fixUrlNull(a.attr("href")) ?: return@mapNotNull null
+            if (!href.contains("/video/", ignoreCase = true)) return@mapNotNull null
+            val rawName = cleanText(a.attr("title").ifBlank { a.text() })
+            if (rawName.equals("Próximo", true) || rawName.equals("Anterior", true)) {
+                return@mapNotNull null
+            }
+            val epNum = extractEpisodeNumber(rawName)
+            newEpisode(href) {
+                this.name = rawName.ifBlank { if (epNum != null) "Episódio $epNum" else "Episódio" }
+                this.episode = epNum
             }
         }
-        return null
     }
 
-    private fun extractRawQueryParam(fullUrl: String, paramName: String): String? {
-        val queryPart = fullUrl.substringAfter("?", "").substringBefore("#")
-        if (queryPart.isEmpty()) return null
-        for (pair in queryPart.split("&")) {
-            val idx = pair.indexOf("=")
-            if (idx <= 0) continue
-            val key = pair.substring(0, idx)
-            if (key.equals(paramName, ignoreCase = true)) {
-                val rawVal = pair.substring(idx + 1)
-                return runCatching {
-                    URLDecoder.decode(rawVal, Charsets.UTF_8.name())
-                }.getOrDefault(rawVal).trim().ifBlank { null }
-            }
+    private fun extractEpisodeNumber(text: String): Int? {
+        val patterns = listOf(
+            Regex("""(?:epis[oó]dio|ep\.?)\s*0*(\d+)""", RegexOption.IGNORE_CASE),
+            Regex("""\b0*(\d+)\b""")
+        )
+        for (rx in patterns) {
+            val found = rx.find(text)?.groupValues?.get(1)?.toIntOrNull()
+            if (found != null) return found
         }
         return null
-    }
-
-    private fun isLikelyImageOrNoise(url: String): Boolean {
-        val cleanPath = url.substringBefore("?").substringBefore("#")
-        return url.contains("errorfile.mp4", ignoreCase = true) ||
-            url.contains("atri-my-dear-moments", ignoreCase = true) ||
-            url.contains("publicidade", ignoreCase = true) ||
-            url.contains("popads", ignoreCase = true) ||
-            url.contains("ads.", ignoreCase = true) ||
-            url.contains("/tmb/", ignoreCase = true) ||
-            url.contains("/img/", ignoreCase = true) ||
-            cleanPath.endsWith(".jpg", ignoreCase = true) ||
-            cleanPath.endsWith(".jpeg", ignoreCase = true) ||
-            cleanPath.endsWith(".png", ignoreCase = true) ||
-            cleanPath.endsWith(".webp", ignoreCase = true) ||
-            cleanPath.endsWith(".gif", ignoreCase = true)
     }
 
     private fun isAdOrNoiseUrl(url: String): Boolean {
-        return url.contains("google", ignoreCase = true) ||
-            url.contains("doubleclick", ignoreCase = true) ||
-            url.contains("adtraffic", ignoreCase = true) ||
-            url.contains("taboola", ignoreCase = true) ||
-            url.contains("popads", ignoreCase = true) ||
-            url.contains("recaptcha", ignoreCase = true)
+        val lower = url.lowercase()
+        val blockedHostsOrTokens = listOf(
+            "merceriadajoanasd21.online",
+            "playerse_mp4_media",
+            "atri-my-dear-moments",
+            "anivideo_next_error_player",
+            "errorfile.mp4",
+            "googlesyndication.com",
+            "doubleclick.net",
+            "adtrafficquality.google",
+            "google.com/recaptcha",
+            "fundingchoicesmessages.google",
+            "taboola.com",
+            "popads.net",
+            "adblock2.php",
+            "ads.animeyabu.net",
+            "jwpltx.com",
+            "rangocc.xyz",
+            "fundosbr.jpg",
+            "default.webp",
+            "default.jpg",
+            "/download/"
+        )
+        return blockedHostsOrTokens.any { lower.contains(it) }
+    }
+
+    private fun extractUrlQueryParam(rawUrl: String, key: String): String? {
+        val query = rawUrl.substringAfter("?", "")
+        if (query.isBlank()) return null
+        for (pair in query.split("&")) {
+            val idx = pair.indexOf('=')
+            if (idx <= 0) continue
+            val k = pair.substring(0, idx)
+            if (k.equals(key, ignoreCase = true)) {
+                val v = pair.substring(idx + 1)
+                return runCatching { URLDecoder.decode(v, "UTF-8") }.getOrDefault(v)
+            }
+        }
+        return null
     }
 
     private fun detectQualityInfo(hint: String, mediaUrl: String): Pair<Int, String> {
-        val combined = "$hint $mediaUrl"
+        val lowerUrl = mediaUrl.lowercase()
+        val lowerHint = hint.lowercase()
+        val combined = "$lowerHint $lowerUrl"
+
         return when {
-            combined.contains("apphd", ignoreCase = true) ||
-                combined.contains("fullhd", ignoreCase = true) ||
-                combined.contains("1080", ignoreCase = true) ||
-                mediaUrl.contains("/iphonec/", ignoreCase = true) ->
-                Qualities.P1080.value to "FULLHD"
+            combined.contains("apphd") ||
+                combined.contains("1080p") ||
+                combined.contains("fullhd") ||
+                combined.contains("full hd") ||
+                combined.contains("/zful/") ->
+                Qualities.P1080.value to "FULLHD 1080p"
 
-            combined.contains("aphd", ignoreCase = true) ||
-                Regex("""\bhd\b""", RegexOption.IGNORE_CASE).containsMatchIn(hint) ||
-                combined.contains("720p", ignoreCase = true) ||
-                mediaUrl.contains("/iphoneb/", ignoreCase = true) ->
-                Qualities.P720.value to "HD"
+            combined.contains("aphd") ||
+                combined.contains("720p") ||
+                Regex("""\bhd\b""").containsMatchIn(lowerHint) ->
+                Qualities.P720.value to "HD 720p"
 
-            combined.contains("appsd", ignoreCase = true) ||
-                Regex("""\bsd\b""", RegexOption.IGNORE_CASE).containsMatchIn(hint) ||
-                combined.contains("480p", ignoreCase = true) ||
-                mediaUrl.contains("/iphonea/", ignoreCase = true) ->
-                Qualities.P480.value to "SD"
+            combined.contains("appsd") ||
+                combined.contains("480p") ||
+                combined.contains("360p") ||
+                Regex("""\bsd\b""").containsMatchIn(lowerHint) ->
+                Qualities.P480.value to "SD 480p"
 
-            else -> {
-                val isHls = mediaUrl.contains(".m3u8", ignoreCase = true)
-                Qualities.Unknown.value to if (isHls) "HLS" else "MP4"
+            else -> Qualities.Unknown.value to "MP4"
+        }
+    }
+
+    private fun collectEpisodeTabCandidates(doc: Document, epUrl: String): List<PlayerCandidate> {
+        val tabMap = mutableMapOf<String, String>()
+        doc.select(".abas_players .abaitem[aba-tg], .abaitem[aba-tg]").forEach { tab ->
+            val targetId = tab.attr("aba-tg").trim().removePrefix("#")
+            val label = cleanText(tab.text())
+            if (targetId.isNotBlank() && label.isNotBlank()) {
+                tabMap[targetId] = label
             }
         }
-    }
 
-    private fun qualityRankOf(qualityValue: Int): Int {
-        return when (qualityValue) {
-            Qualities.P1080.value -> 3
-            Qualities.P720.value -> 2
-            Qualities.P480.value -> 1
-            else -> 0
+        val candidates = mutableListOf<PlayerCandidate>()
+        doc.select(".up_vc_video_container").forEach { container ->
+            val containerId = container.id().trim()
+            val qualityHint = tabMap[containerId].orEmpty()
+
+            container.select("a[href], iframe[src], iframe[data-src], [data-url], [data-embed]").forEach { el ->
+                val rawHref = when {
+                    el.hasAttr("href") -> el.attr("href")
+                    el.hasAttr("data-src") -> el.attr("data-src")
+                    el.hasAttr("data-url") -> el.attr("data-url")
+                    el.hasAttr("data-embed") -> el.attr("data-embed")
+                    else -> el.attr("src")
+                }
+                val resolved = fixUrlNull(rawHref) ?: return@forEach
+                if (!isAdOrNoiseUrl(resolved) && !resolved.equals(epUrl, ignoreCase = true)) {
+                    val combinedHint = listOf(qualityHint, cleanText(el.text()), el.attr("title"))
+                        .filter { it.isNotBlank() }
+                        .joinToString(" ")
+                    candidates.add(PlayerCandidate(resolved, combinedHint, epUrl))
+                }
+            }
         }
+        return candidates
     }
 
-    private fun extractVideosFromPlayerHtml(html: String): List<String> {
-        val normalized = normalizeHtml(html)
-        val found = linkedSetOf<String>()
+    private fun collectGenericPlayerCandidates(htmlText: String, baseUrl: String): List<PlayerCandidate> {
+        val cleaned = stripPlayerErrorTemplates(htmlText)
+        val doc = Jsoup.parse(cleaned, baseUrl)
+        doc.select("meta, link, style").remove()
 
-        Regex("""\bvar\s+(?:vid|url|hls|stream|file)\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-            .findAll(normalized)
-            .forEach { match ->
-                val rawUrl = match.groupValues[1].trim()
-                if (rawUrl.contains("videohls.php", ignoreCase = true) && rawUrl.contains("d=", ignoreCase = true)) {
-                    extractUrlQueryParam(rawUrl, "d")?.let { found.add(it) }
-                } else if (
-                    rawUrl.contains(".mp4", ignoreCase = true) ||
-                    rawUrl.contains(".m3u8", ignoreCase = true)
-                ) {
-                    fixUrlNull(rawUrl)?.let { found.add(it) }
+        val found = mutableListOf<PlayerCandidate>()
+
+        doc.select("iframe[src], iframe[data-src], [data-embed], [data-video]").forEach { el ->
+            val raw = el.attr("data-src").ifBlank {
+                el.attr("data-embed").ifBlank {
+                    el.attr("data-video").ifBlank { el.attr("src") }
+                }
+            }
+            val resolved = fixUrlNull(raw) ?: return@forEach
+            if (!isAdOrNoiseUrl(resolved) && !resolved.startsWith("about:", true)) {
+                val hint = listOf(el.id(), el.attr("name"), el.attr("title"), el.parent()?.text().orEmpty())
+                    .filter { it.isNotBlank() }
+                    .joinToString(" ")
+                found.add(PlayerCandidate(resolved, hint, baseUrl))
+            }
+        }
+
+        Regex("""https?://[^\s"'<>\\()]*(?:playerricas\.php|fatshark\.xyz/filez4\.php)[^\s"'<>\\()]*""", RegexOption.IGNORE_CASE)
+            .findAll(cleaned)
+            .forEach { m ->
+                val resolved = fixUrlNull(m.value) ?: return@forEach
+                if (!isAdOrNoiseUrl(resolved)) {
+                    found.add(PlayerCandidate(resolved, resolved, baseUrl))
                 }
             }
 
+        return found.distinctBy { it.url }
+    }
+
+    private fun extractDirectStreamsFromHtml(htmlText: String, hint: String, referer: String): List<StreamEntry> {
+        val cleaned = stripPlayerErrorTemplates(htmlText)
+        val rawUrls = linkedSetOf<String>()
+
         Regex("""https?://[^\s"'<>\\()]*r2\.cloudflarestorage\.com[^\s"'<>\\()]*\.mp4[^\s"'<>\\()]*""", RegexOption.IGNORE_CASE)
-            .findAll(normalized)
-            .mapNotNull { fixUrlNull(it.value) }
-            .forEach { found.add(it) }
+            .findAll(cleaned)
+            .forEach { rawUrls.add(it.value) }
 
-        Regex("""https?://[^\s"'<>\\()]*merceriadajoanasd21\.online[^\s"'<>\\()]*\.mp4[^\s"'<>\\()]*""", RegexOption.IGNORE_CASE)
-            .findAll(normalized)
-            .mapNotNull { fixUrlNull(it.value) }
-            .forEach { found.add(it) }
-
-        Regex("""videohls\.php\?[^"'\s<>\\]*\bd=([^&"'\s<>\\]+)""", RegexOption.IGNORE_CASE)
-            .findAll(normalized)
-            .forEach { match ->
-                val rawD = match.groupValues[1]
-                val decoded = runCatching { URLDecoder.decode(rawD, "UTF-8") }.getOrDefault(rawD)
-                fixUrlNull(decoded)?.let { found.add(it) }
+        Regex("""\bvar\s+(?:vid|url)\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+            .findAll(cleaned)
+            .forEach { m ->
+                val v = m.groupValues[1].trim()
+                if (v.startsWith("http", ignoreCase = true)) {
+                    rawUrls.add(v)
+                }
             }
 
-        Regex("""https?://[^\s"'<>\\()]*mywallpaper-4k-image\.net[^\s"'<>\\()]*\.m3u8[^\s"'<>\\()]*""", RegexOption.IGNORE_CASE)
-            .findAll(normalized)
-            .mapNotNull { fixUrlNull(it.value) }
-            .forEach { found.add(it) }
+        Regex("""file\s*:\s*["'](https?://[^"']+\.(?:mp4|m3u8)[^"']*)["']""", RegexOption.IGNORE_CASE)
+            .findAll(cleaned)
+            .forEach { rawUrls.add(it.groupValues[1].trim()) }
 
-        if (found.isEmpty()) {
-            Regex("""https?://[^\s"'<>\\()]+(?:\.m3u8|\.mp4)[^\s"'<>\\()]*""", RegexOption.IGNORE_CASE)
-                .findAll(normalized)
-                .mapNotNull { fixUrlNull(it.value) }
-                .forEach { found.add(it) }
-        }
-
-        return found
-            .map { it.trim().trimEnd(',', ';', ')', ']', '"', '\'') }
-            .filterNot { it.isBlank() || isLikelyImageOrNoise(it) || isAdOrNoiseUrl(it) }
-            .distinct()
-    }
-
-    private fun extractContextHint(el: Element): String {
-        val attrs = listOf(
-            el.attr("id"),
-            el.attr("class"),
-            el.attr("title"),
-            el.attr("data-quality"),
-            el.attr("data-label"),
-            el.attr("data-name"),
-            el.parent()?.attr("id").orEmpty(),
-            el.parent()?.attr("class").orEmpty(),
-            el.parent()?.text().orEmpty().take(40)
-        )
-        return attrs.filter { it.isNotBlank() }.joinToString(" ")
-    }
-
-    private fun collectPlayerCandidatesFromHtml(html: String, pageReferer: String): List<PlayerCandidate> {
-        val normalized = normalizeHtml(html)
-        val candidates = linkedMapOf<String, PlayerCandidate>()
-
-        fun addCandidate(rawUrl: String?, referer: String, hint: String) {
-            val fixed = fixUrlNull(rawUrl?.trim()) ?: return
-            if (fixed.isBlank() || isAdOrNoiseUrl(fixed) || isLikelyImageOrNoise(fixed)) return
-            val existing = candidates[fixed]
-            val mergedHint = listOfNotNull(existing?.qualityHint, hint)
-                .filter { it.isNotBlank() }
-                .distinct()
-                .joinToString(" ")
-            candidates[fixed] = PlayerCandidate(
-                url = fixed,
-                referer = existing?.referer?.ifBlank { referer } ?: referer,
-                qualityHint = mergedHint
-            )
-        }
-
-        Regex("""https?://[^\s"'<>\\()]*playerricas\.php[^\s"'<>\\()]*""", RegexOption.IGNORE_CASE)
-            .findAll(normalized)
-            .forEach { addCandidate(it.value, pageReferer, it.value) }
-
-        val doc = Jsoup.parse(normalized, pageReferer)
-        doc.select("iframe#content1, iframe[src], iframe[data-src], [data-embed], [data-video], source[src]").forEach { el ->
-            val rawSrc = listOf(
-                el.attr("src"),
-                el.attr("data-src"),
-                el.attr("data-embed"),
-                el.attr("data-video")
-            ).firstOrNull { it.isNotBlank() }
-            addCandidate(rawSrc, pageReferer, extractContextHint(el))
-        }
-
-        return candidates.values.toList()
-    }
-
-    private fun buildPlayerricasMeta(playerUrl: String): String {
-        val nameParam = extractRawQueryParam(playerUrl, "name")
-        val paisParam = cleanPais(extractRawQueryParam(playerUrl, "pais"))
-        return listOfNotNull(nameParam, paisParam).joinToString(" | ")
-    }
-
-    private fun upsertStream(
-        map: LinkedHashMap<String, StreamEntry>,
-        mediaUrl: String,
-        referer: String,
-        qualityHint: String,
-        metaLabel: String = ""
-    ) {
-        val cleanUrl = mediaUrl.trim().trimEnd(',', ';', ')', ']', '"', '\'')
-        if (cleanUrl.isBlank() || isLikelyImageOrNoise(cleanUrl) || isAdOrNoiseUrl(cleanUrl)) return
-
-        val (qVal, _) = detectQualityInfo(qualityHint, cleanUrl)
-        val newRank = qualityRankOf(qVal)
-        val existing = map[cleanUrl]
-
-        if (existing == null) {
-            map[cleanUrl] = StreamEntry(
-                url = cleanUrl,
-                referer = referer,
-                qualityHint = qualityHint,
-                qualityRank = newRank,
-                metaLabel = metaLabel
-            )
-        } else {
-            val mergedHint = listOf(existing.qualityHint, qualityHint)
-                .filter { it.isNotBlank() }
-                .distinct()
-                .joinToString(" ")
-            val mergedMeta = existing.metaLabel.ifBlank { metaLabel }
-            val shouldUpgrade = newRank > existing.qualityRank ||
-                (existing.referer.isBlank() && referer.isNotBlank()) ||
-                (existing.metaLabel.isBlank() && metaLabel.isNotBlank())
-            if (shouldUpgrade) {
-                map[cleanUrl] = StreamEntry(
-                    url = cleanUrl,
-                    referer = referer.ifBlank { existing.referer },
-                    qualityHint = mergedHint,
-                    qualityRank = maxOf(existing.qualityRank, newRank),
-                    metaLabel = mergedMeta
-                )
+        return rawUrls.mapNotNull { u ->
+            if (isAdOrNoiseUrl(u)) return@mapNotNull null
+            val isHls = u.contains(".m3u8", ignoreCase = true)
+            val (qVal, qLabel) = detectQualityInfo(hint, u)
+            val finalReferer = if (u.contains("cloudflarestorage.com", ignoreCase = true)) {
+                ""
+            } else {
+                referer.ifBlank { "$mainUrl/" }
             }
+            StreamEntry(
+                mediaUrl = u,
+                referer = finalReferer,
+                qualityValue = qVal,
+                qualityLabel = qLabel,
+                isHls = isHls
+            )
+        }
+    }
+
+    private fun upsertStream(map: MutableMap<String, StreamEntry>, entry: StreamEntry) {
+        val existing = map[entry.mediaUrl]
+        if (existing == null || entry.qualityValue > existing.qualityValue) {
+            map[entry.mediaUrl] = entry
         }
     }
 
@@ -561,140 +460,141 @@ class GashitaProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val epUrl = fixUrl(data)
-        val epResponse = app.get(epUrl, headers = defaultHeaders, interceptor = cfInterceptor)
-        val epHtml = normalizeHtml(epResponse.text)
+        val epResp = runCatching {
+            app.get(
+                data,
+                headers = defaultHeaders + mapOf("Referer" to "$mainUrl/"),
+                interceptor = cloudflareKiller,
+                allowRedirects = true
+            )
+        }.getOrNull() ?: return false
 
-        val initialCandidates = collectPlayerCandidatesFromHtml(epHtml, epUrl)
-        val directPlayers = linkedMapOf<String, PlayerCandidate>()
-        val wrapperCandidates = mutableListOf<PlayerCandidate>()
+        val epHtml = epResp.text
+        val epDoc = Jsoup.parse(epHtml, data)
 
-        for (candidate in initialCandidates) {
-            if (candidate.url.contains("playerricas.php", ignoreCase = true)) {
-                directPlayers[candidate.url] = candidate
+        val tabCandidates = collectEpisodeTabCandidates(epDoc, data)
+        val genericCandidates = collectGenericPlayerCandidates(epHtml, data)
+        val initialCandidates = (tabCandidates + genericCandidates).distinctBy { it.url }
+
+        val resolvedMap = linkedMapOf<String, StreamEntry>()
+        val playerQueue = linkedMapOf<String, PlayerCandidate>()
+        val wrapperQueue = mutableListOf<PlayerCandidate>()
+
+        for (cand in initialCandidates) {
+            if (cand.url.contains("playerricas.php", ignoreCase = true)) {
+                playerQueue[cand.url] = cand
             } else {
-                wrapperCandidates.add(candidate)
+                wrapperQueue.add(cand)
             }
         }
 
-        val resolvedStreams = linkedMapOf<String, StreamEntry>()
-
-        val resolvedFromWrappers = wrapperCandidates.amap { wrapper ->
-            val wrapperResp = runCatching {
+        val resolvedFromWrappers = wrapperQueue.amap { wrapper ->
+            val resp = runCatching {
                 app.get(
                     wrapper.url,
                     headers = defaultHeaders + mapOf("Referer" to wrapper.referer),
-                    interceptor = cfInterceptor
+                    allowRedirects = true
                 )
-            }.getOrNull() ?: return@amap emptyList<PlayerCandidate>()
+            }.getOrNull() ?: return@amap Pair(emptyList<PlayerCandidate>(), emptyList<StreamEntry>())
 
-            val children = collectPlayerCandidatesFromHtml(wrapperResp.text, wrapper.url)
-            if (children.isEmpty()) {
-                val directVideos = extractVideosFromPlayerHtml(wrapperResp.text)
-                synchronized(resolvedStreams) {
-                    directVideos.forEach { mediaUrl ->
-                        upsertStream(resolvedStreams, mediaUrl, wrapper.url, wrapper.qualityHint)
-                    }
+            val finalUrl = resp.url.ifBlank { wrapper.url }
+            if (finalUrl.contains(".mp4", true) || finalUrl.contains(".m3u8", true)) {
+                if (!isAdOrNoiseUrl(finalUrl)) {
+                    val (qVal, qLabel) = detectQualityInfo(wrapper.qualityHint, finalUrl)
+                    val isHls = finalUrl.contains(".m3u8", true)
+                    val ref = if (finalUrl.contains("cloudflarestorage.com", true)) "" else wrapper.referer
+                    return@amap Pair(
+                        emptyList(),
+                        listOf(StreamEntry(finalUrl, ref, qVal, qLabel, isHls))
+                    )
                 }
-                emptyList()
-            } else {
-                children.map { child ->
-                    val childHint = listOf(wrapper.qualityHint, child.qualityHint)
+            }
+
+            val childCandidates = collectGenericPlayerCandidates(resp.text, finalUrl).map { child ->
+                child.copy(
+                    qualityHint = listOf(wrapper.qualityHint, child.qualityHint)
                         .filter { it.isNotBlank() }
-                        .distinct()
-                        .joinToString(" ")
-                    child.copy(referer = wrapper.url, qualityHint = childHint)
-                }
-            }
-        }.flatten()
-
-        for (player in resolvedFromWrappers) {
-            val prev = directPlayers[player.url]
-            if (prev == null) {
-                directPlayers[player.url] = player
-            } else {
-                val mergedHint = listOf(prev.qualityHint, player.qualityHint)
-                    .filter { it.isNotBlank() }
-                    .distinct()
-                    .joinToString(" ")
-                directPlayers[player.url] = prev.copy(
-                    referer = prev.referer.ifBlank { player.referer },
-                    qualityHint = mergedHint
+                        .joinToString(" "),
+                    referer = finalUrl
                 )
             }
-        }
 
-        val playerList = directPlayers.values.toList()
-
-        val playerHtmlList = playerList.amap { p ->
-            val html = runCatching {
-                app.get(
-                    p.url,
-                    headers = defaultHeaders + mapOf("Referer" to p.referer.ifBlank { epUrl }),
-                    interceptor = cfInterceptor
-                ).text
-            }.getOrNull().orEmpty()
-            p to html
-        }
-
-        for ((p, html) in playerHtmlList) {
-            val combinedHint = listOf(p.qualityHint, p.url).filter { it.isNotBlank() }.joinToString(" ")
-            val meta = buildPlayerricasMeta(p.url)
-            val fromParam = extractUrlQueryParam(p.url, "url")
-            if (!fromParam.isNullOrBlank() && !isLikelyImageOrNoise(fromParam)) {
-                upsertStream(resolvedStreams, fromParam, p.url, combinedHint, meta)
+            val directStreams = if (childCandidates.isEmpty()) {
+                extractDirectStreamsFromHtml(resp.text, wrapper.qualityHint, finalUrl)
+            } else {
+                emptyList()
             }
-            if (html.isNotBlank()) {
-                extractVideosFromPlayerHtml(html).forEach { mediaUrl ->
-                    upsertStream(resolvedStreams, mediaUrl, p.url, combinedHint, meta)
+
+            Pair(childCandidates, directStreams)
+        }
+
+        for ((children, streams) in resolvedFromWrappers) {
+            streams.forEach { upsertStream(resolvedMap, it) }
+            for (child in children) {
+                if (child.url.contains("playerricas.php", ignoreCase = true)) {
+                    playerQueue.putIfAbsent(child.url, child)
                 }
             }
         }
 
-        extractVideosFromPlayerHtml(epHtml).forEach { mediaUrl ->
-            upsertStream(resolvedStreams, mediaUrl, epUrl, "")
-        }
+        val playerResults = playerQueue.values.toList().amap { player ->
+            val combinedHint = listOf(player.qualityHint, player.url)
+                .filter { it.isNotBlank() }
+                .joinToString(" ")
+            val list = mutableListOf<StreamEntry>()
 
-        val sortedEntries = resolvedStreams.values.sortedByDescending { it.qualityRank }
-
-        var emitted = false
-        for (entry in sortedEntries) {
-            val mediaUrl = entry.url
-            if (isLikelyImageOrNoise(mediaUrl) || isAdOrNoiseUrl(mediaUrl)) continue
-
-            val isHls = mediaUrl.contains(".m3u8", ignoreCase = true)
-            val (qualityValue, qualityLabel) = detectQualityInfo(entry.qualityHint, mediaUrl)
-
-            val streamReferer = if (mediaUrl.contains("cloudflarestorage.com", ignoreCase = true)) {
-                ""
-            } else {
-                entry.referer.takeIf { it.startsWith("http", ignoreCase = true) } ?: "$mainUrl/"
+            val fromParam = extractUrlQueryParam(player.url, "url")
+            if (!fromParam.isNullOrBlank() &&
+                !fromParam.startsWith("about:", true) &&
+                !isAdOrNoiseUrl(fromParam)
+            ) {
+                val (qVal, qLabel) = detectQualityInfo(combinedHint, fromParam)
+                val isHls = fromParam.contains(".m3u8", true)
+                val ref = if (fromParam.contains("cloudflarestorage.com", true)) "" else player.url
+                list.add(StreamEntry(fromParam, ref, qVal, qLabel, isHls))
             }
 
-            val finalName = listOf("${this.name} $qualityLabel", entry.metaLabel)
-                .filter { it.isNotBlank() }
-                .joinToString(" | ")
+            val pResp = runCatching {
+                app.get(
+                    player.url,
+                    headers = defaultHeaders + mapOf("Referer" to player.referer),
+                    interceptor = cloudflareKiller,
+                    allowRedirects = true
+                )
+            }.getOrNull()
 
+            if (pResp != null && pResp.text.isNotBlank()) {
+                list.addAll(extractDirectStreamsFromHtml(pResp.text, combinedHint, player.url))
+            }
+
+            list
+        }
+
+        playerResults.flatten().forEach { upsertStream(resolvedMap, it) }
+
+        if (resolvedMap.isEmpty()) {
+            extractDirectStreamsFromHtml(epHtml, "", data).forEach { upsertStream(resolvedMap, it) }
+        }
+
+        val finalStreams = resolvedMap.values
+            .filter { !isAdOrNoiseUrl(it.mediaUrl) }
+            .sortedByDescending { it.qualityValue }
+
+        for (stream in finalStreams) {
             callback.invoke(
                 newExtractorLink(
                     source = this.name,
-                    name = finalName,
-                    url = mediaUrl,
-                    type = if (isHls) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+                    name = "${this.name} ${stream.qualityLabel}",
+                    url = stream.mediaUrl,
+                    type = if (stream.isHls) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
                 ) {
-                    this.referer = streamReferer
-                    this.headers = buildMap {
-                        put("User-Agent", defaultUserAgent)
-                        if (streamReferer.isNotBlank()) {
-                            put("Referer", streamReferer)
-                        }
-                    }
-                    this.quality = qualityValue
+                    this.referer = stream.referer
+                    this.quality = stream.qualityValue
+                    this.headers = mapOf("User-Agent" to defaultUserAgent)
                 }
             )
-            emitted = true
         }
 
-        return emitted
+        return finalStreams.isNotEmpty()
     }
 }
