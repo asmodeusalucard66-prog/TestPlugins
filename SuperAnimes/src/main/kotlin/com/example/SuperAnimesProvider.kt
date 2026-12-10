@@ -5,6 +5,7 @@ import com.lagradost.cloudstream3.network.CloudflareKiller
 import com.lagradost.cloudstream3.utils.*
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
+import org.jsoup.nodes.Element
 import org.jsoup.parser.Parser
 import java.net.URLDecoder
 import java.net.URLEncoder
@@ -69,6 +70,73 @@ class GashitaProvider : MainAPI() {
         return fixedUtf8.replace(Regex("""\s+"""), " ").trim()
     }
 
+    private fun cleanTitle(rawTitle: String): String {
+        val cleaned = cleanText(rawTitle)
+        return cleaned
+            .replace(Regex("""\s*-\s*Dublado\s*$""", RegexOption.IGNORE_CASE), "")
+            .trim()
+            .ifEmpty { cleaned }
+    }
+
+    private fun isDubbed(url: String, title: String): Boolean {
+        return url.contains("/animes-dublado/", ignoreCase = true) ||
+            url.contains("/anime-dublado/", ignoreCase = true) ||
+            url.contains("dublado", ignoreCase = true) ||
+            title.contains("Dublado", ignoreCase = true)
+    }
+
+    private fun extractVideoIdFromElement(el: Element?, href: String = ""): String? {
+        val rawHtml = el?.outerHtml().orEmpty()
+        Regex("""/media/videos/tmb/(\d+)""", RegexOption.IGNORE_CASE)
+            .find(rawHtml)?.groupValues?.getOrNull(1)?.let { return it }
+        Regex("""/video/(\d+)""", RegexOption.IGNORE_CASE)
+            .find(href)?.groupValues?.getOrNull(1)?.let { return it }
+        return null
+    }
+
+    private fun resolveThumbUrl(imgEl: Element?, fallbackVideoId: String? = null): String? {
+        val candidate = listOfNotNull(
+            imgEl?.attr("data-original"),
+            imgEl?.attr("data-src"),
+            imgEl?.attr("data-lazy-src"),
+            imgEl?.attr("srcset")?.substringBefore(",")?.trim()?.substringBefore(" "),
+            imgEl?.attr("src")
+        ).firstOrNull { raw ->
+            val clean = raw.trim()
+            clean.isNotEmpty() &&
+                !clean.startsWith("data:", ignoreCase = true) &&
+                !clean.contains("thumb-off", ignoreCase = true) &&
+                !clean.contains("loading", ignoreCase = true) &&
+                !clean.contains("blank", ignoreCase = true) &&
+                !clean.contains("gashita.info/media/videos/tmb/", ignoreCase = true)
+        }
+        val resolved = fixUrlNull(candidate)?.replace("http://", "https://")
+        if (!resolved.isNullOrBlank()) return resolved
+        return fallbackVideoId?.let { "https://cdn.rangocc.xyz/media/videos/tmb/$it/default.jpg" }
+    }
+
+    private fun parseAnimeCard(item: Element): SearchResponse? {
+        val nameLink = item.selectFirst(".ani_loop_item_infos a.ani_loop_item_infos_nome")
+            ?: item.selectFirst(".ani_loop_item_img a[href]")
+            ?: item.selectFirst("a[href]")
+            ?: return null
+        val href = fixUrlNull(nameLink.attr("href")) ?: return null
+        val rawTitle = nameLink.text().trim().ifEmpty {
+            item.selectFirst(".ani_loop_item_img img, img")?.attr("title")?.trim().orEmpty()
+        }
+        if (rawTitle.isEmpty()) return null
+        val imgEl = item.selectFirst(".ani_loop_item_img img, img")
+        val vidId = extractVideoIdFromElement(item, href)
+        val posterUrl = resolveThumbUrl(imgEl, vidId)
+        val dub = isDubbed(href, rawTitle)
+        val title = cleanTitle(rawTitle)
+
+        return newAnimeSearchResponse(title, href, TvType.Anime) {
+            this.posterUrl = posterUrl
+            addDubStatus(dubExist = dub, subExist = !dub)
+        }
+    }
+
     private fun toSearchSlug(query: String): String {
         val normalized = Normalizer.normalize(query.trim().lowercase(), Normalizer.Form.NFD)
             .replace(Regex("""\p{InCombiningDiacriticalMarks}+"""), "")
@@ -130,10 +198,12 @@ class GashitaProvider : MainAPI() {
         val trimmed = query.trim()
         if (trimmed.isBlank()) return emptyList()
 
+        val encodedQuery = trimmed.replace(" ", "+")
         val encoded = URLEncoder.encode(trimmed, "UTF-8")
         val slug = toSearchSlug(trimmed)
 
         val searchUrls = buildList {
+            add("$mainUrl/busca?s=$encodedQuery&submit=Buscar")
             add("$mainUrl/search?q=$encoded")
             add("$mainUrl/?s=$encoded")
             if (slug.isNotBlank()) {
@@ -145,7 +215,8 @@ class GashitaProvider : MainAPI() {
         val collected = linkedMapOf<String, SearchResponse>()
         for (url in searchUrls) {
             val doc = getDocumentSafe(url) ?: continue
-            val results = parseCatalogItems(doc)
+            val results = doc.select(".lista_de_animes .ani_loop_item").mapNotNull { parseAnimeCard(it) }
+                .ifEmpty { parseCatalogItems(doc) }
             if (results.isNotEmpty()) {
                 results.forEach { collected.putIfAbsent(it.url, it) }
                 if (collected.size >= 5) break
@@ -155,6 +226,11 @@ class GashitaProvider : MainAPI() {
     }
 
     private fun parseCatalogItems(doc: Document): List<SearchResponse> {
+        val loopItems = doc.select(".lista_de_animes .ani_loop_item")
+        if (loopItems.isNotEmpty()) {
+            return loopItems.mapNotNull { parseAnimeCard(it) }.distinctBy { it.url }
+        }
+
         val selectors = listOf(
             ".ani_loop_item",
             ".anime_item",
@@ -169,27 +245,23 @@ class GashitaProvider : MainAPI() {
         } ?: return emptyList()
 
         return elements.mapNotNull { el ->
-            val linkEl = el.selectFirst("a[href]") ?: return@mapNotNull null
-            val href = fixUrlNull(linkEl.attr("href")) ?: return@mapNotNull null
-            val titleRaw = linkEl.attr("title").ifBlank {
-                el.selectFirst("h2, h3, h4, .title, .ani_titulo, .entry-title")?.text().orEmpty()
-            }
-            val title = cleanText(titleRaw)
-            if (title.isBlank()) return@mapNotNull null
+            parseAnimeCard(el) ?: run {
+                val linkEl = el.selectFirst("a[href]") ?: return@mapNotNull null
+                val href = fixUrlNull(linkEl.attr("href")) ?: return@mapNotNull null
+                val titleRaw = linkEl.attr("title").ifBlank {
+                    el.selectFirst("h2, h3, h4, .title, .ani_titulo, .entry-title")?.text().orEmpty()
+                }
+                val title = cleanText(titleRaw)
+                if (title.isBlank()) return@mapNotNull null
 
-            val imgEl = el.selectFirst("img")
-            val poster = fixUrlNull(
-                imgEl?.attr("data-src")?.ifBlank { null }
-                    ?: imgEl?.attr("data-lazy-src")?.ifBlank { null }
-                    ?: imgEl?.attr("src")
-            )
+                val imgEl = el.selectFirst("img")
+                val poster = resolveThumbUrl(imgEl, extractVideoIdFromElement(el, href))
+                val isDub = isDubbed(href, title)
 
-            val isDub = title.contains("Dublado", ignoreCase = true) ||
-                href.contains("dublado", ignoreCase = true)
-
-            newAnimeSearchResponse(title, href, TvType.Anime) {
-                this.posterUrl = poster
-                addDubStatus(dubExist = isDub, subExist = !isDub)
+                newAnimeSearchResponse(title, href, TvType.Anime) {
+                    this.posterUrl = poster
+                    addDubStatus(dubExist = isDub, subExist = !isDub)
+                }
             }
         }.distinctBy { it.url }
     }
