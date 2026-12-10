@@ -86,6 +86,15 @@ class GashitaProvider : MainAPI() {
             title.contains("- Dublado", ignoreCase = true)
     }
 
+    private fun extractVideoIdFromElement(el: Element?, href: String = ""): String? {
+        val rawHtml = el?.outerHtml().orEmpty()
+        Regex("""/media/videos/tmb/(\d+)""", RegexOption.IGNORE_CASE)
+            .find(rawHtml)?.groupValues?.getOrNull(1)?.let { return it }
+        Regex("""/video/(\d+)""", RegexOption.IGNORE_CASE)
+            .find(href)?.groupValues?.getOrNull(1)?.let { return it }
+        return null
+    }
+
     private fun resolveThumbUrl(imgEl: Element?, fallbackVideoId: String? = null): String? {
         val candidate = listOfNotNull(
             imgEl?.attr("data-original"),
@@ -99,7 +108,8 @@ class GashitaProvider : MainAPI() {
                 !clean.startsWith("data:", ignoreCase = true) &&
                 !clean.contains("thumb-off", ignoreCase = true) &&
                 !clean.contains("loading", ignoreCase = true) &&
-                !clean.contains("blank", ignoreCase = true)
+                !clean.contains("blank", ignoreCase = true) &&
+                !clean.contains("gashita.info/media/videos/tmb/", ignoreCase = true)
         }
 
         val resolved = fixUrlNull(candidate)?.replace("http://", "https://")
@@ -117,7 +127,9 @@ class GashitaProvider : MainAPI() {
             item.selectFirst(".ani_loop_item_img img")?.attr("title")?.trim().orEmpty()
         }
         if (rawTitle.isEmpty()) return null
-        val posterUrl = resolveThumbUrl(item.selectFirst(".ani_loop_item_img img"))
+        val imgEl = item.selectFirst(".ani_loop_item_img img")
+        val vidId = extractVideoIdFromElement(item, href)
+        val posterUrl = resolveThumbUrl(imgEl, vidId)
         val dub = isDubbed(href, rawTitle)
         val title = cleanTitle(rawTitle)
 
@@ -174,7 +186,7 @@ class GashitaProvider : MainAPI() {
                 item.selectFirst(".animepag_episodios_item_nome")?.text()?.trim().orEmpty()
             }
             val viewsText = item.selectFirst(".animepag_episodios_item_views")?.text()?.trim().orEmpty()
-            val videoId = Regex("""/video/(\d+)""").find(epUrl)?.groupValues?.getOrNull(1)
+            val videoId = extractVideoIdFromElement(item, epUrl)
             val thumb = resolveThumbUrl(item.selectFirst("img"), videoId)
             val epNum = extractEpisodeNumber(epTitleRaw, viewsText, epUrl)
             val epName = cleanText(epTitleRaw).ifEmpty {
@@ -277,6 +289,20 @@ class GashitaProvider : MainAPI() {
             .mapNotNull { fixUrlNull(it.value) }
             .forEach { found.add(it) }
 
+        // Suporte ao terceiro player encontrado no diagnóstico: api.anivideo.fun/videohls.php?d=https://...m3u8
+        Regex("""api\.anivideo\.fun/videohls\.php\?[^"'\s<>\\]*\bd=([^&"'\s<>\\]+)""", RegexOption.IGNORE_CASE)
+            .findAll(normalized)
+            .forEach { match ->
+                val rawD = match.groupValues[1]
+                val decoded = runCatching { URLDecoder.decode(rawD, "UTF-8") }.getOrDefault(rawD)
+                fixUrlNull(decoded)?.let { found.add(it) }
+            }
+
+        Regex("""https?://[^\s"'<>\\()]*mywallpaper-4k-image\.net[^\s"'<>\\()]*\.m3u8[^\s"'<>\\()]*""", RegexOption.IGNORE_CASE)
+            .findAll(normalized)
+            .mapNotNull { fixUrlNull(it.value) }
+            .forEach { found.add(it) }
+
         if (found.isEmpty()) {
             Regex("""https?://[^\s"'<>\\()]+(?:\.m3u8|\.mp4)[^\s"'<>\\()]*""", RegexOption.IGNORE_CASE)
                 .findAll(normalized)
@@ -309,7 +335,8 @@ class GashitaProvider : MainAPI() {
                     it.contains("doubleclick", true) ||
                     it.contains("adtraffic", true) ||
                     it.contains("taboola", true) ||
-                    it.contains("popads", true)
+                    it.contains("popads", true) ||
+                    it.contains("recaptcha", true)
             }
             .forEach { urls.add(it) }
 
@@ -379,14 +406,6 @@ class GashitaProvider : MainAPI() {
             if (mediaUrl.contains("gashita.info/media/videos/tmb/", ignoreCase = true)) continue
             if (mediaUrl.contains("gashita.info/img/", ignoreCase = true)) continue
 
-            val finalReferer = when {
-                mediaUrl.contains("cloudflarestorage.com", ignoreCase = true) -> ""
-                mediaUrl.contains("merceriadajoanasd21.online", ignoreCase = true) ->
-                    wrapperReferer.ifBlank { "https://www.coempregos.com.br/" }
-                wrapperReferer.startsWith("http") && !wrapperReferer.contains("gashita.info", true) -> wrapperReferer
-                else -> ""
-            }
-
             val isHls = mediaUrl.contains(".m3u8", ignoreCase = true)
             val (qualityValue, qualityLabel) = when {
                 hint.contains("apphd", ignoreCase = true) || mediaUrl.contains("/iphonec/", true) -> Qualities.P1080.value to "FULLHD"
@@ -395,22 +414,15 @@ class GashitaProvider : MainAPI() {
                 else -> Qualities.Unknown.value to if (isHls) "HLS" else "MP4"
             }
 
-            val playbackHeaders = buildMap {
-                put("User-Agent", defaultUserAgent)
-                if (finalReferer.isNotBlank()) {
-                    put("Referer", finalReferer)
-                }
-            }
-
             callback.invoke(
                 ExtractorLink(
                     source = this.name,
                     name = "${this.name} $qualityLabel",
                     url = mediaUrl,
-                    referer = finalReferer,
+                    referer = "",
                     quality = qualityValue,
                     type = if (isHls) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO,
-                    headers = playbackHeaders
+                    headers = mapOf("User-Agent" to defaultUserAgent)
                 )
             )
             emitted = true
