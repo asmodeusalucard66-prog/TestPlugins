@@ -7,6 +7,8 @@ import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.parser.Parser
 import java.net.URLDecoder
+import java.net.URLEncoder
+import java.text.Normalizer
 
 class GashitaProvider : MainAPI() {
     override var mainUrl = "https://www.gashita.info"
@@ -67,6 +69,14 @@ class GashitaProvider : MainAPI() {
         return fixedUtf8.replace(Regex("""\s+"""), " ").trim()
     }
 
+    private fun toSearchSlug(query: String): String {
+        val normalized = Normalizer.normalize(query.trim().lowercase(), Normalizer.Form.NFD)
+            .replace(Regex("""\p{InCombiningDiacriticalMarks}+"""), "")
+        return normalized
+            .replace(Regex("""[^a-z0-9]+"""), "-")
+            .trim('-')
+    }
+
     private fun stripPlayerErrorTemplates(rawHtml: String): String {
         val unescaped = Parser.unescapeEntities(rawHtml, false).replace("\\/", "/")
         return unescaped
@@ -117,17 +127,31 @@ class GashitaProvider : MainAPI() {
     }
 
     override suspend fun search(query: String): List<SearchResponse> {
-        val encoded = java.net.URLEncoder.encode(query.trim(), "UTF-8")
-        val searchUrls = listOf(
-            "$mainUrl/search?q=$encoded",
-            "$mainUrl/?s=$encoded"
-        )
+        val trimmed = query.trim()
+        if (trimmed.isBlank()) return emptyList()
+
+        val encoded = URLEncoder.encode(trimmed, "UTF-8")
+        val slug = toSearchSlug(trimmed)
+
+        val searchUrls = buildList {
+            add("$mainUrl/search?q=$encoded")
+            add("$mainUrl/?s=$encoded")
+            if (slug.isNotBlank()) {
+                add("$mainUrl/busca/$slug")
+                add("$mainUrl/pesquisa/$slug")
+            }
+        }
+
+        val collected = linkedMapOf<String, SearchResponse>()
         for (url in searchUrls) {
             val doc = getDocumentSafe(url) ?: continue
             val results = parseCatalogItems(doc)
-            if (results.isNotEmpty()) return results
+            if (results.isNotEmpty()) {
+                results.forEach { collected.putIfAbsent(it.url, it) }
+                if (collected.size >= 5) break
+            }
         }
-        return emptyList()
+        return collected.values.toList()
     }
 
     private fun parseCatalogItems(doc: Document): List<SearchResponse> {
@@ -136,7 +160,9 @@ class GashitaProvider : MainAPI() {
             ".anime_item",
             ".ultimos_episodios_item",
             "article.item",
-            ".ml-item"
+            ".ml-item",
+            ".search_item",
+            ".resultado_item"
         )
         val elements = selectors.firstNotNullOfOrNull { sel ->
             doc.select(sel).takeIf { it.isNotEmpty() }
@@ -146,7 +172,7 @@ class GashitaProvider : MainAPI() {
             val linkEl = el.selectFirst("a[href]") ?: return@mapNotNull null
             val href = fixUrlNull(linkEl.attr("href")) ?: return@mapNotNull null
             val titleRaw = linkEl.attr("title").ifBlank {
-                el.selectFirst("h2, h3, .title, .ani_titulo")?.text().orEmpty()
+                el.selectFirst("h2, h3, h4, .title, .ani_titulo, .entry-title")?.text().orEmpty()
             }
             val title = cleanText(titleRaw)
             if (title.isBlank()) return@mapNotNull null
@@ -270,7 +296,10 @@ class GashitaProvider : MainAPI() {
     }
 
     private fun isAdOrNoiseUrl(url: String): Boolean {
-        val lower = url.lowercase()
+        val lower = url.trim().lowercase()
+        if (lower.isBlank() || lower.startsWith("about:") || lower.startsWith("javascript:") || lower.startsWith("data:")) {
+            return true
+        }
         val blockedHostsOrTokens = listOf(
             "merceriadajoanasd21.online",
             "playerse_mp4_media",
@@ -305,7 +334,7 @@ class GashitaProvider : MainAPI() {
             val k = pair.substring(0, idx)
             if (k.equals(key, ignoreCase = true)) {
                 val v = pair.substring(idx + 1)
-                return runCatching { URLDecoder.decode(v, "UTF-8") }.getOrDefault(v)
+                return runCatching { URLDecoder.decode(v, "UTF-8") }.getOrDefault(v).trim()
             }
         }
         return null
@@ -388,7 +417,7 @@ class GashitaProvider : MainAPI() {
                 }
             }
             val resolved = fixUrlNull(raw) ?: return@forEach
-            if (!isAdOrNoiseUrl(resolved) && !resolved.startsWith("about:", true)) {
+            if (!isAdOrNoiseUrl(resolved)) {
                 val hint = listOf(el.id(), el.attr("name"), el.attr("title"), el.parent()?.text().orEmpty())
                     .filter { it.isNotBlank() }
                     .joinToString(" ")
@@ -399,7 +428,8 @@ class GashitaProvider : MainAPI() {
         Regex("""https?://[^\s"'<>\\()]*(?:playerricas\.php|fatshark\.xyz/filez4\.php)[^\s"'<>\\()]*""", RegexOption.IGNORE_CASE)
             .findAll(cleaned)
             .forEach { m ->
-                val resolved = fixUrlNull(m.value) ?: return@forEach
+                val cleanMatch = Parser.unescapeEntities(m.value, false).trim()
+                val resolved = fixUrlNull(cleanMatch) ?: return@forEach
                 if (!isAdOrNoiseUrl(resolved)) {
                     found.add(PlayerCandidate(resolved, resolved, baseUrl))
                 }
@@ -414,12 +444,12 @@ class GashitaProvider : MainAPI() {
 
         Regex("""https?://[^\s"'<>\\()]*r2\.cloudflarestorage\.com[^\s"'<>\\()]*\.mp4[^\s"'<>\\()]*""", RegexOption.IGNORE_CASE)
             .findAll(cleaned)
-            .forEach { rawUrls.add(it.value) }
+            .forEach { rawUrls.add(Parser.unescapeEntities(it.value, false).trim()) }
 
         Regex("""\bvar\s+(?:vid|url)\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
             .findAll(cleaned)
             .forEach { m ->
-                val v = m.groupValues[1].trim()
+                val v = Parser.unescapeEntities(m.groupValues[1], false).trim()
                 if (v.startsWith("http", ignoreCase = true)) {
                     rawUrls.add(v)
                 }
@@ -427,7 +457,7 @@ class GashitaProvider : MainAPI() {
 
         Regex("""file\s*:\s*["'](https?://[^"']+\.(?:mp4|m3u8)[^"']*)["']""", RegexOption.IGNORE_CASE)
             .findAll(cleaned)
-            .forEach { rawUrls.add(it.groupValues[1].trim()) }
+            .forEach { rawUrls.add(Parser.unescapeEntities(it.groupValues[1], false).trim()) }
 
         return rawUrls.mapNotNull { u ->
             if (isAdOrNoiseUrl(u)) return@mapNotNull null
@@ -545,10 +575,7 @@ class GashitaProvider : MainAPI() {
             val list = mutableListOf<StreamEntry>()
 
             val fromParam = extractUrlQueryParam(player.url, "url")
-            if (!fromParam.isNullOrBlank() &&
-                !fromParam.startsWith("about:", true) &&
-                !isAdOrNoiseUrl(fromParam)
-            ) {
+            if (!fromParam.isNullOrBlank() && !isAdOrNoiseUrl(fromParam)) {
                 val (qVal, qLabel) = detectQualityInfo(combinedHint, fromParam)
                 val isHls = fromParam.contains(".m3u8", true)
                 val ref = if (fromParam.contains("cloudflarestorage.com", true)) "" else player.url
