@@ -24,6 +24,7 @@ import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.Qualities
 import java.net.URLDecoder
+import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 import org.jsoup.parser.Parser
 
@@ -274,10 +275,19 @@ class GashitaProvider : MainAPI() {
         val normalized = html.replace("\\/", "/").replace("&amp;", "&")
         val found = linkedSetOf<String>()
 
-        Regex("""\bvar\s+vid\s*=\s*["']([^"']+\.mp4[^"']*)["']""", RegexOption.IGNORE_CASE)
+        Regex("""\bvar\s+(?:vid|url)\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
             .findAll(normalized)
-            .mapNotNull { fixUrlNull(it.groupValues[1]) }
-            .forEach { found.add(it) }
+            .forEach { match ->
+                val rawUrl = match.groupValues[1].trim()
+                if (rawUrl.contains("videohls.php", ignoreCase = true) && rawUrl.contains("d=", ignoreCase = true)) {
+                    extractUrlQueryParam(rawUrl, "d")?.let { found.add(it) }
+                } else if (
+                    rawUrl.contains(".mp4", ignoreCase = true) ||
+                    rawUrl.contains(".m3u8", ignoreCase = true)
+                ) {
+                    fixUrlNull(rawUrl)?.let { found.add(it) }
+                }
+            }
 
         Regex("""https?://[^\s"'<>\\()]*r2\.cloudflarestorage\.com[^\s"'<>\\()]*\.mp4[^\s"'<>\\()]*""", RegexOption.IGNORE_CASE)
             .findAll(normalized)
@@ -289,7 +299,6 @@ class GashitaProvider : MainAPI() {
             .mapNotNull { fixUrlNull(it.value) }
             .forEach { found.add(it) }
 
-        // Suporte ao terceiro player encontrado no diagnóstico: api.anivideo.fun/videohls.php?d=https://...m3u8
         Regex("""api\.anivideo\.fun/videohls\.php\?[^"'\s<>\\]*\bd=([^&"'\s<>\\]+)""", RegexOption.IGNORE_CASE)
             .findAll(normalized)
             .forEach { match ->
@@ -327,18 +336,19 @@ class GashitaProvider : MainAPI() {
             .mapNotNull { fixUrlNull(it.value) }
             .forEach { urls.add(it) }
 
-        Regex("""<iframe[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-            .findAll(normalized)
-            .mapNotNull { fixUrlNull(it.groupValues[1]) }
-            .filterNot {
-                it.contains("google", true) ||
-                    it.contains("doubleclick", true) ||
-                    it.contains("adtraffic", true) ||
-                    it.contains("taboola", true) ||
-                    it.contains("popads", true) ||
-                    it.contains("recaptcha", true)
+        Jsoup.parse(normalized).select("iframe[src]").forEach { iframe ->
+            val src = fixUrlNull(iframe.attr("src"))
+            if (!src.isNullOrBlank() &&
+                !src.contains("google", true) &&
+                !src.contains("doubleclick", true) &&
+                !src.contains("adtraffic", true) &&
+                !src.contains("taboola", true) &&
+                !src.contains("popads", true) &&
+                !src.contains("recaptcha", true)
+            ) {
+                urls.add(src)
             }
-            .forEach { urls.add(it) }
+        }
 
         return urls.toList()
     }
@@ -408,10 +418,27 @@ class GashitaProvider : MainAPI() {
 
             val isHls = mediaUrl.contains(".m3u8", ignoreCase = true)
             val (qualityValue, qualityLabel) = when {
-                hint.contains("apphd", ignoreCase = true) || mediaUrl.contains("/iphonec/", true) -> Qualities.P1080.value to "FULLHD"
-                hint.contains("aphd", ignoreCase = true) || mediaUrl.contains("/iphoneb/", true) -> Qualities.P720.value to "HD"
-                hint.contains("appsd", ignoreCase = true) || mediaUrl.contains("/iphonea/", true) -> Qualities.P480.value to "SD"
-                else -> Qualities.Unknown.value to if (isHls) "HLS" else "MP4"
+                hint.contains("apphd", ignoreCase = true) || mediaUrl.contains("/iphonec/", true) ->
+                    Qualities.P1080.value to "FULLHD"
+                hint.contains("aphd", ignoreCase = true) || mediaUrl.contains("/iphoneb/", true) ->
+                    Qualities.P720.value to "HD"
+                hint.contains("appsd", ignoreCase = true) || mediaUrl.contains("/iphonea/", true) ->
+                    Qualities.P480.value to "SD"
+                else ->
+                    Qualities.Unknown.value to if (isHls) "HLS" else "MP4"
+            }
+
+            val streamReferer = if (mediaUrl.contains("cloudflarestorage.com", ignoreCase = true)) {
+                ""
+            } else {
+                hint.takeIf { it.startsWith("http", ignoreCase = true) } ?: "$mainUrl/"
+            }
+
+            val headers = buildMap {
+                put("User-Agent", defaultUserAgent)
+                if (streamReferer.isNotBlank()) {
+                    put("Referer", streamReferer)
+                }
             }
 
             callback.invoke(
@@ -419,10 +446,10 @@ class GashitaProvider : MainAPI() {
                     source = this.name,
                     name = "${this.name} $qualityLabel",
                     url = mediaUrl,
-                    referer = "",
+                    referer = streamReferer,
                     quality = qualityValue,
                     type = if (isHls) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO,
-                    headers = mapOf("User-Agent" to defaultUserAgent)
+                    headers = headers
                 )
             )
             emitted = true
