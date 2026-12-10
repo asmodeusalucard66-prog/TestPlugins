@@ -81,10 +81,10 @@
         "name": "MeusAnimes"
     },
     {
-        "fileHash": "sha256-cca2f9c04cd117d632a9a1e489269937ae6389311408a0f2239b1fa030fa46fa",
+        "fileHash": "sha256-2e79def6c596a4497c5eba650c2ff5225e485bdb2ce2aa42f563013371190518",
         "apiVersion": 1,
         "repositoryUrl": "https://github.com/asmodeusalucard66-prog/TestPlugins",
-        "fileSize": 24942,
+        "fileSize": 31201,
         "status": 1,
         "language": "pt-br",
         "authors": [
