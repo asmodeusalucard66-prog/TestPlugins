@@ -110,15 +110,16 @@ class GashitaProvider(
             entries.joinToString(" ") { "${it.title} ${it.dubType.orEmpty()}" }
         )
 
-        val csEpisodes = entries.map { entry ->
-            val epLabel = entry.dubType?.let { "${entry.title} [$it]" } ?: entry.title
-            newEpisode(entry.url) {
-                name = epLabel
-                season = entry.season
-                episode = entry.episode
-                posterUrl = entry.posterUrl ?: posterUrl
-            }
-        }
+         val csEpisodes = entries.map { entry ->
+         val epLabel = entry.dubType?.let { "${entry.title} [$it]" } ?: entry.title
+         val finalPoster = entry.posterUrl ?: posterUrl
+             newEpisode(entry.url) {
+                this.name = epLabel
+                this.season = entry.season
+                this.episode = entry.episode
+                this.posterUrl = finalPoster
+       }
+   }
 
         return newAnimeLoadResponse(title, targetUrl, TvType.Anime) {
             this.posterUrl = posterUrl
