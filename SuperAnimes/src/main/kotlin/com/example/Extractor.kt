@@ -144,7 +144,7 @@ class Extractor(
         val withoutPrefix = response.replace(Regex("""^\)\]\}'\s*\n?"""), "")
         val match = Regex(
             """\[\s*\[\s*"wrb\.fr"\s*,\s*"[^"]*"\s*,\s*"(.+?)"\s*\]""",
-            Regex.DOT_MATCHES_ALL
+            RegexOption.DOT_MATCHES_ALL
         ).find(withoutPrefix)
         return if (match != null) cleanEscapedText(match.groupValues[1]) else withoutPrefix
     }
