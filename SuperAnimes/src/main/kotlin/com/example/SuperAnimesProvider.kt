@@ -7,7 +7,7 @@ import java.net.URL
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 
-class GashitaProvider(
+class SuperAnimesProvider(
     private val extractor: Extractor = Extractor(
         defaultBaseUrl = "https://www.gashita.info",
         defaultSourceName = "Gashita"
