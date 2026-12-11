@@ -245,7 +245,7 @@ class Extractor(
             }
         }
 
-        r2Emitted
+        return r2Emitted
     }
 
     private fun findPlayerUrl(text: String): String? {
