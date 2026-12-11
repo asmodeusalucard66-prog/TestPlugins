@@ -39,9 +39,25 @@ class GashitaProvider(
         private const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Mobile Safari/537.36"
 
+        private val SEARCH_ITEM_REGEX = Regex(
+            """<div[^>]+class=["'][^"']*ani_loop_item[^"']*["'][^>]*>(.*?)</div>\s*</div>""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        )
+        private val EP_ITEM_REGEX = Regex(
+            """<div[^>]+class=["'][^"']*animepag_episodios_item[^"']*["'][^>]*>(.*?)</div>\s*</div>""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        )
+        private val PAGINATION_PAGE_REGEX = Regex(
+            """href=["']([^"']*/page/(\d+))["']""",
+            RegexOption.IGNORE_CASE
+        )
         private val TITLE_REGEX = Regex(
             """<title[^>]*>(.*?)</title>""",
             setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        )
+        private val OG_TITLE_REGEX = Regex(
+            """<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']*)["']""",
+            RegexOption.IGNORE_CASE
         )
         private val META_DESC_REGEX = Regex(
             """<meta[^>]+name=["']description["'][^>]+content=["']([^"']*)["']""",
@@ -50,6 +66,10 @@ class GashitaProvider(
         private val LINK_REGEX = Regex(
             """<a[^>]+href=["']([^"']+)["'][^>]*>(.*?)</a>""",
             setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        )
+        private val IMG_SRC_REGEX = Regex(
+            """<img[^>]+src=["']([^"']+)["']""",
+            RegexOption.IGNORE_CASE
         )
         private val TAG_STRIP_REGEX = Regex("""<[^>]+>""")
         private val SEASON_NUM_REGEX = Regex("""(?:temporada|season|temp\.?|s)\s*0*(\d+)""", RegexOption.IGNORE_CASE)
@@ -61,9 +81,62 @@ class GashitaProvider(
         if (cleanQuery.isEmpty()) return emptyList()
 
         val encoded = URLEncoder.encode(cleanQuery, StandardCharsets.UTF_8.name())
-        val searchUrl = "$mainUrl/?s=$encoded"
+        val searchUrl = "$mainUrl/busca?s=$encoded&submit=Buscar"
         val html = fetchHtml(searchUrl, "$mainUrl/")
         val terms = cleanQuery.lowercase().split(Regex("""\s+""")).filter { it.isNotBlank() }
+
+        val cardResults = SEARCH_ITEM_REGEX.findAll(html)
+            .mapNotNull { match ->
+                val block = match.groupValues.getOrNull(1).orEmpty()
+                val href = LINK_REGEX.findAll(block)
+                    .mapNotNull { linkMatch ->
+                        val candidate = toAbsoluteUrl(
+                            extractor.cleanEscapedText(linkMatch.groupValues.getOrNull(1).orEmpty())
+                        )
+                        if (candidate != null && !candidate.contains("/download/", ignoreCase = true)) {
+                            candidate
+                        } else {
+                            null
+                        }
+                    }
+                    .firstOrNull() ?: return@mapNotNull null
+
+                if (!href.contains("gashita.info", ignoreCase = true) || extractor.isBlocked(href)) {
+                    return@mapNotNull null
+                }
+
+                val text = LINK_REGEX.findAll(block)
+                    .mapNotNull { linkMatch ->
+                        val candidateUrl = toAbsoluteUrl(
+                            extractor.cleanEscapedText(linkMatch.groupValues.getOrNull(1).orEmpty())
+                        )
+                        if (candidateUrl != null && !candidateUrl.contains("/download/", ignoreCase = true)) {
+                            cleanText(linkMatch.groupValues.getOrNull(2).orEmpty())
+                        } else {
+                            null
+                        }
+                    }
+                    .firstOrNull { it.length >= 2 }
+                    ?: return@mapNotNull null
+
+                val haystack = "$text $href".lowercase()
+                if (!terms.all { haystack.contains(it) }) return@mapNotNull null
+
+                val poster = IMG_SRC_REGEX.find(block)?.groupValues?.getOrNull(1)
+                    ?.let { extractor.cleanEscapedText(it) }
+                    ?.let { toAbsoluteUrl(it) }
+
+                val dub = detectDubType(text, href)
+                val displayTitle = if (dub != null) "$text [$dub]" else text
+
+                newAnimeSearchResponse(displayTitle, href, TvType.Anime) {
+                    this.posterUrl = poster
+                }
+            }
+            .distinctBy { it.url }
+            .toList()
+
+        if (cardResults.isNotEmpty()) return cardResults
 
         return LINK_REGEX.findAll(html)
             .mapNotNull { match ->
@@ -93,8 +166,12 @@ class GashitaProvider(
         val html = fetchHtml(targetUrl, "$mainUrl/")
         if (html.isBlank()) return null
 
-        val title = TITLE_REGEX.find(html)?.groupValues?.getOrNull(1)
+        val rawOgTitle = OG_TITLE_REGEX.find(html)?.groupValues?.getOrNull(1)
+        val rawPageTitle = TITLE_REGEX.find(html)?.groupValues?.getOrNull(1)
+        val title = (rawOgTitle ?: rawPageTitle)
             ?.let { cleanText(it) }
+            ?.removeSuffix(" - Gashita")
+            ?.trim()
             ?.takeIf { it.isNotEmpty() }
             ?: "Sem título"
 
@@ -103,23 +180,23 @@ class GashitaProvider(
             ?.takeIf { it.isNotEmpty() }
 
         val posterUrl = extractor.extractPosterFromHtmlOrUrl(targetUrl, html)
-        val entries = extractEpisodes(html, targetUrl, posterUrl)
+        val entries = extractAllEpisodes(html, targetUrl, posterUrl)
         val dubType = detectDubType(
             title,
             description.orEmpty(),
             entries.joinToString(" ") { "${it.title} ${it.dubType.orEmpty()}" }
         )
 
-         val csEpisodes = entries.map { entry ->
-         val epLabel = entry.dubType?.let { "${entry.title} [$it]" } ?: entry.title
-         val finalPoster = entry.posterUrl ?: posterUrl
-             newEpisode(entry.url) {
+        val csEpisodes = entries.map { entry ->
+            val epLabel = entry.dubType?.let { "${entry.title} [$it]" } ?: entry.title
+            val finalPoster = entry.posterUrl ?: posterUrl
+            newEpisode(entry.url) {
                 this.name = epLabel
                 this.season = entry.season
                 this.episode = entry.episode
                 this.posterUrl = finalPoster
-       }
-   }
+            }
+        }
 
         return newAnimeLoadResponse(title, targetUrl, TvType.Anime) {
             this.posterUrl = posterUrl
@@ -152,8 +229,87 @@ class GashitaProvider(
         )
     }
 
-    private fun extractEpisodes(html: String, pageUrl: String, fallbackPoster: String?): List<EpisodeEntry> {
-        val found = LINK_REGEX.findAll(html)
+    private fun extractAllEpisodes(
+        firstPageHtml: String,
+        pageUrl: String,
+        fallbackPoster: String?
+    ): List<EpisodeEntry> {
+        val baseCleanUrl = pageUrl.substringBefore("/page/").trimEnd('/')
+        val collected = linkedMapOf<String, EpisodeEntry>()
+
+        extractEpisodesFromHtml(firstPageHtml, pageUrl, fallbackPoster).forEach { ep ->
+            collected.putIfAbsent(ep.url, ep)
+        }
+
+        val pageNumbers = PAGINATION_PAGE_REGEX.findAll(firstPageHtml)
+            .mapNotNull { it.groupValues.getOrNull(2)?.toIntOrNull() }
+            .filter { it >= 2 }
+            .distinct()
+            .sorted()
+            .toList()
+
+        for (pageNum in pageNumbers) {
+            val pageUrlNext = "$baseCleanUrl/page/$pageNum"
+            val nextHtml = runCatching { fetchHtml(pageUrlNext, pageUrl) }.getOrDefault("")
+            if (nextHtml.isBlank()) continue
+            extractEpisodesFromHtml(nextHtml, pageUrlNext, fallbackPoster).forEach { ep ->
+                collected.putIfAbsent(ep.url, ep)
+            }
+        }
+
+        return if (collected.isNotEmpty()) {
+            collected.values.toList()
+        } else {
+            listOf(
+                EpisodeEntry(
+                    title = "Episódio 1",
+                    url = pageUrl,
+                    season = 1,
+                    episode = 1,
+                    dubType = detectDubType(pageUrl, firstPageHtml),
+                    posterUrl = fallbackPoster
+                )
+            )
+        }
+    }
+
+    private fun extractEpisodesFromHtml(
+        html: String,
+        pageUrl: String,
+        fallbackPoster: String?
+    ): List<EpisodeEntry> {
+        val cardEpisodes = EP_ITEM_REGEX.findAll(html)
+            .mapNotNull { match ->
+                val block = match.groupValues.getOrNull(1).orEmpty()
+                val linkMatch = LINK_REGEX.find(block) ?: return@mapNotNull null
+                val rawHref = extractor.cleanEscapedText(linkMatch.groupValues.getOrNull(1).orEmpty())
+                val href = toAbsoluteUrl(rawHref) ?: return@mapNotNull null
+                if (extractor.isBlocked(href)) return@mapNotNull null
+
+                val label = cleanText(linkMatch.groupValues.getOrNull(2).orEmpty())
+                val combined = "$label $href"
+                val season = SEASON_NUM_REGEX.find(combined)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 1
+                val epNum = EP_NUM_REGEX.find(combined)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                val thumb = IMG_SRC_REGEX.find(block)?.groupValues?.getOrNull(1)
+                    ?.let { extractor.cleanEscapedText(it) }
+                    ?.let { toAbsoluteUrl(it) }
+                    ?: fallbackPoster
+
+                EpisodeEntry(
+                    title = label.ifEmpty { "Episódio ${epNum ?: 1}" },
+                    url = href,
+                    season = season,
+                    episode = epNum,
+                    dubType = detectDubType(label, href),
+                    posterUrl = thumb
+                )
+            }
+            .distinctBy { it.url }
+            .toList()
+
+        if (cardEpisodes.isNotEmpty()) return cardEpisodes
+
+        return LINK_REGEX.findAll(html)
             .mapNotNull { match ->
                 val rawHref = extractor.cleanEscapedText(match.groupValues.getOrNull(1).orEmpty())
                 val href = toAbsoluteUrl(rawHref) ?: return@mapNotNull null
@@ -164,7 +320,8 @@ class GashitaProvider(
 
                 val hasEpHint = EP_NUM_REGEX.containsMatchIn(combined) ||
                     combined.contains("episod", ignoreCase = true) ||
-                    combined.contains("/ep", ignoreCase = true)
+                    combined.contains("/ep", ignoreCase = true) ||
+                    href.contains("/video/", ignoreCase = true)
 
                 if (!hasEpHint) return@mapNotNull null
 
@@ -182,21 +339,6 @@ class GashitaProvider(
             }
             .distinctBy { it.url }
             .toList()
-
-        return if (found.isNotEmpty()) {
-            found
-        } else {
-            listOf(
-                EpisodeEntry(
-                    title = "Episódio 1",
-                    url = pageUrl,
-                    season = 1,
-                    episode = 1,
-                    dubType = detectDubType(pageUrl, html),
-                    posterUrl = fallbackPoster
-                )
-            )
-        }
     }
 
     private fun detectDubType(vararg texts: String): String? {
@@ -227,6 +369,7 @@ class GashitaProvider(
 
     private fun cleanText(raw: String): String =
         TAG_STRIP_REGEX.replace(extractor.cleanEscapedText(raw), " ")
+            .replace(Regex("""\s+"""), " ")
             .trim()
 
     private fun fetchHtml(urlStr: String, referer: String): String {
