@@ -2,8 +2,6 @@ package com.example
 
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.ExtractorLink
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -58,16 +56,16 @@ class GashitaProvider(
         private val EP_NUM_REGEX = Regex("""(?:epis[oó]dio|episode|ep\.?|e)\s*0*(\d+)""", RegexOption.IGNORE_CASE)
     }
 
-    override suspend fun search(query: String): List<SearchResponse> = withContext(Dispatchers.IO) {
+    override suspend fun search(query: String): List<SearchResponse> {
         val cleanQuery = query.trim()
-        if (cleanQuery.isEmpty()) return@withContext emptyList()
+        if (cleanQuery.isEmpty()) return emptyList()
 
         val encoded = URLEncoder.encode(cleanQuery, StandardCharsets.UTF_8.name())
         val searchUrl = "$mainUrl/?s=$encoded"
         val html = fetchHtml(searchUrl, "$mainUrl/")
         val terms = cleanQuery.lowercase().split(Regex("""\s+""")).filter { it.isNotBlank() }
 
-        LINK_REGEX.findAll(html)
+        return LINK_REGEX.findAll(html)
             .mapNotNull { match ->
                 val rawHref = extractor.cleanEscapedText(match.groupValues.getOrNull(1).orEmpty())
                 val href = toAbsoluteUrl(rawHref) ?: return@mapNotNull null
@@ -90,10 +88,10 @@ class GashitaProvider(
             .toList()
     }
 
-    override suspend fun load(url: String): LoadResponse? = withContext(Dispatchers.IO) {
+    override suspend fun load(url: String): LoadResponse? {
         val targetUrl = toAbsoluteUrl(url) ?: url
         val html = fetchHtml(targetUrl, "$mainUrl/")
-        if (html.isBlank()) return@withContext null
+        if (html.isBlank()) return null
 
         val title = TITLE_REGEX.find(html)?.groupValues?.getOrNull(1)
             ?.let { cleanText(it) }
@@ -122,8 +120,8 @@ class GashitaProvider(
             }
         }
 
-        newAnimeLoadResponse(title, targetUrl, TvType.Anime) {
-            posterUrl = posterUrl
+        return newAnimeLoadResponse(title, targetUrl, TvType.Anime) {
+            this.posterUrl = posterUrl
             plot = description ?: "Fonte: $targetUrl"
             if (dubType != null) {
                 tags = listOf(dubType)
@@ -139,7 +137,7 @@ class GashitaProvider(
         callback: (ExtractorLink) -> Unit
     ): Boolean {
         val targetUrl = toAbsoluteUrl(data) ?: data
-        val html = withContext(Dispatchers.IO) { fetchHtml(targetUrl, "$mainUrl/") }
+        val html = fetchHtml(targetUrl, "$mainUrl/")
         val dubTag = detectDubType(targetUrl, html)?.let { " [$it]" }.orEmpty()
         val emitted = linkedSetOf<String>()
 
