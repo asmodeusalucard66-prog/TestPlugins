@@ -3,9 +3,6 @@ package com.example
 import android.util.Base64
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLDecoder
@@ -181,7 +178,7 @@ class Extractor(
         labelPrefix: String = "$defaultSourceName Player",
         emitted: MutableSet<String>,
         callback: (ExtractorLink) -> Unit
-    ): Boolean = withContext(Dispatchers.IO) {
+    ): Boolean {
         val html = when {
             !cachedHtml.isNullOrBlank() -> cachedHtml
             !sourceUrl.isNullOrBlank() && !sourceUrl.contains("playerricas.php", ignoreCase = true) ->
@@ -224,7 +221,6 @@ class Extractor(
             }
         }
 
-        // Só recorre ao fallback HLS se o R2 principal não foi emitido e o link HLS for real/acessível
         if (!r2Emitted) {
             val fallbackHls = extractFallbackHls(cleanedCombined)
             if (fallbackHls != null &&
@@ -245,7 +241,7 @@ class Extractor(
                         this.quality = Qualities.Unknown.value
                     }
                 )
-                return@withContext true
+                return true
             }
         }
 
@@ -253,11 +249,13 @@ class Extractor(
     }
 
     private fun findPlayerUrl(text: String): String? {
-        Regex("""<iframe[^>]+id=["']content1["'][^>]+src=["']([^"']+)["']""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-            .find(text)?.groupValues?.getOrNull(1)?.let { src ->
-                val cleaned = cleanEscapedText(src)
-                if (cleaned.contains("playerricas.php", ignoreCase = true)) return cleaned
-            }
+        Regex(
+            """<iframe[^>]+id=["']content1["'][^>]+src=["']([^"']+)["']""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        ).find(text)?.groupValues?.getOrNull(1)?.let { src ->
+            val cleaned = cleanEscapedText(src)
+            if (cleaned.contains("playerricas.php", ignoreCase = true)) return cleaned
+        }
 
         return Regex("""https?://[^\s"'<>\\]*playerricas\.php[^\s"'<>\\]*""", RegexOption.IGNORE_CASE)
             .find(text)?.value
@@ -274,7 +272,7 @@ class Extractor(
             .find(text)?.value
     }
 
-    private suspend fun getTaboolaPayload(): String {
+    private fun getTaboolaPayload(): String {
         cachedTaboolaPayload?.let { if (it.isNotBlank()) return it }
         val script = runCatching {
             fetchTextWithRetry("GET", taboolaScriptUrl, null, gashitaReferer, null)
@@ -285,12 +283,11 @@ class Extractor(
         return script
     }
 
-    private suspend fun fetchAdblockSignatureSuffix(targetR2Url: String): String {
+    private fun fetchAdblockSignatureSuffix(targetR2Url: String): String {
         return runCatching {
             val tfaContent = getTaboolaPayload()
             if (tfaContent.isBlank()) return@runCatching ""
 
-            // Etapa 1: POST com payload do tfa.js para obter ?wmsAuthSign=...
             val postBody = buildString {
                 append("category=").append(encode("client"))
                 append("&type=").append(encode("previus"))
@@ -307,7 +304,6 @@ class Extractor(
             val wmsToken = extractPublicidadeValue(postResp)
             if (wmsToken.isBlank()) return@runCatching ""
 
-            // Etapa 2: GET com token + url base R2 para obter a query assinada (X-Amz-Signature)
             val getUrl = "$adblockEndpoint?token=${encode(wmsToken)}&url=${encode(targetR2Url)}"
             val getResp = fetchTextWithRetry(
                 method = "GET",
@@ -369,7 +365,7 @@ class Extractor(
         }.getOrDefault(false)
     }
 
-    private suspend fun fetchTextWithRetry(
+    private fun fetchTextWithRetry(
         method: String,
         urlStr: String,
         body: String?,
@@ -384,7 +380,7 @@ class Extractor(
             } catch (err: Throwable) {
                 lastError = err
                 if (attempt < retries) {
-                    delay(250L)
+                    runCatching { Thread.sleep(250L) }
                 }
             }
         }
@@ -424,7 +420,9 @@ class Extractor(
     private fun parseQueryParams(fullUrl: String): Map<String, String> {
         val map = linkedMapOf<String, String>()
         runCatching {
-            val rawQuery = URL(fullUrl).rawQuery ?: return@runCatching
+            val qIdx = fullUrl.indexOf('?')
+            if (qIdx < 0 || qIdx + 1 >= fullUrl.length) return@runCatching
+            val rawQuery = fullUrl.substring(qIdx + 1).substringBefore('#')
             for (pair in rawQuery.split("&")) {
                 val eq = pair.indexOf('=')
                 if (eq > 0) {
