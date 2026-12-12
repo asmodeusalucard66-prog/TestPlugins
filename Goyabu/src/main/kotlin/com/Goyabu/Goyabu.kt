@@ -2,7 +2,6 @@ package com.Goyabu
 
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.ExtractorLink
-import com.lagradost.cloudstream3.utils.SubtitleFile
 import java.net.URLEncoder
 
 class Goyabu(override var mainUrl: String = "https://goyabu.io") : MainAPI() {
@@ -50,9 +49,9 @@ class Goyabu(override var mainUrl: String = "https://goyabu.io") : MainAPI() {
     }
 
     override suspend fun search(query: String): List<SearchResponse> {
-        val clean = query.trim()
+        val clean: String = query.trim()
         if (clean.isBlank()) return emptyList()
-        val encoded = URLEncoder.encode(clean, "UTF-8")
+        val encoded: String = URLEncoder.encode(clean, "UTF-8")
         val doc = app.get("$mainUrl/?s=$encoded", headers = headersFor("$mainUrl/")).document
 
         return doc.select("article, .anime-card, .item, .post").mapNotNull { el ->
