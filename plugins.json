@@ -62,10 +62,10 @@
     },
     {
         "iconUrl": "https://goyabu.io/wp-content/uploads/2025/12/cropped-goyabu-favicon-192x192.png",
-        "fileHash": "sha256-039f40cb4d85566f43cf963f8f562bd050fac283b3d625f8449041ed96db6171",
+        "fileHash": "sha256-575c0f04ac6ce6a9a7e19353f3b5d794e5e7b69eeea695c31609fe94b51768ee",
         "apiVersion": 1,
         "repositoryUrl": "https://github.com/asmodeusalucard66-prog/TestPlugins",
-        "fileSize": 27392,
+        "fileSize": 28679,
         "status": 1,
         "language": "pt-br",
         "authors": [
