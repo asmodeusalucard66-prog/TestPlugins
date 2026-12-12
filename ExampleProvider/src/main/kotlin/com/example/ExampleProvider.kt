@@ -6,7 +6,7 @@ import org.jsoup.nodes.Element
 import java.net.URLEncoder
 
 class ExampleProvider : MainAPI() {
-    override var mainUrl = "https://ww2.redecanais.is"
+    override var mainUrl = "https://www.redecanais.bi/"
     override var name = "RedeCanais"
     override val hasMainPage = true
     override var lang = "pt-br"
