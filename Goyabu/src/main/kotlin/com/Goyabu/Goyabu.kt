@@ -37,9 +37,10 @@ class Goyabu(override var mainUrl: String = "https://goyabu.io") : MainAPI() {
                 ?: link.attr("title").trim()
                 ?: return@mapNotNull null
             if (title.isBlank()) return@mapNotNull null
-            val poster = el.selectFirst("img")?.let { img ->
-                fixUrlNull(img.attr("data-src").ifBlank { img.attr("src") })
-            }
+            val rawImg = el.selectFirst("img")?.let { img ->
+                img.attr("data-src").ifBlank { img.attr("src") }
+            }.orEmpty()
+            val poster: String? = if (rawImg.isNotBlank()) fixUrl(rawImg) else null
             newAnimeSearchResponse(title, href, TvType.Anime) {
                 posterUrl = poster
             }
@@ -61,9 +62,10 @@ class Goyabu(override var mainUrl: String = "https://goyabu.io") : MainAPI() {
                 ?: link.attr("title").trim()
                 ?: return@mapNotNull null
             if (title.isBlank()) return@mapNotNull null
-            val poster = el.selectFirst("img")?.let { img ->
-                fixUrlNull(img.attr("data-src").ifBlank { img.attr("src") })
-            }
+            val rawImg = el.selectFirst("img")?.let { img ->
+                img.attr("data-src").ifBlank { img.attr("src") }
+            }.orEmpty()
+            val poster: String? = if (rawImg.isNotBlank()) fixUrl(rawImg) else null
             newAnimeSearchResponse(title, href, TvType.Anime) {
                 posterUrl = poster
             }
@@ -78,8 +80,10 @@ class Goyabu(override var mainUrl: String = "https://goyabu.io") : MainAPI() {
             ?.ifBlank { "Anime" }
             ?: "Anime"
 
-        val poster = doc.selectFirst("meta[property='og:image']")?.attr("content")
+        val rawPoster = doc.selectFirst("meta[property='og:image']")?.attr("content")
             ?: doc.selectFirst("img.cover, .poster img, .thumb img")?.attr("src")
+            ?: ""
+        val poster: String? = if (rawPoster.isNotBlank()) fixUrl(rawPoster) else null
 
         val plot = doc.selectFirst("meta[name='description']")?.attr("content")
             ?: doc.selectFirst(".sinopse, .wp-content p")?.text()?.trim()
@@ -106,7 +110,7 @@ class Goyabu(override var mainUrl: String = "https://goyabu.io") : MainAPI() {
         }
 
         return newAnimeLoadResponse(title, fixedUrl, TvType.Anime) {
-            posterUrl = fixUrlNull(poster)
+            posterUrl = poster
             this.plot = plot
             addEpisodes(dubStatus, episodes)
         }
