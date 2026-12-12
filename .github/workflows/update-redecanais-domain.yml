@@ -1,0 +1,118 @@
+name: Update RedeCanais Domain
+
+on:
+  schedule:
+    - cron: "0 */12 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  check-domain:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve active domain (301/302 + DOM signature)
+        id: resolve
+        run: |
+          python3 - << 'EOF'
+          import os, re, urllib.request, urllib.error
+
+          CANDIDATES = [
+              "https://www.redecanais.bi",
+              "https://ww2.redecanais.bi",
+              "https://redecanais.bi",
+          ]
+          UA = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  return None
+
+          def follow_redirects(start_url, max_hops=6):
+              current = start_url
+              opener = urllib.request.build_opener(NoRedirect)
+              for _ in range(max_hops):
+                  req = urllib.request.Request(current, headers={"User-Agent": UA})
+                  try:
+                      resp = opener.open(req, timeout=10)
+                      return current, resp.read().decode("utf-8", errors="ignore")
+                  except urllib.error.HTTPError as e:
+                      if e.code in (301, 302, 303, 307, 308) and e.headers.get("Location"):
+                          loc = e.headers.get("Location")
+                          current = urllib.request.urljoin(current, loc)
+                          continue
+                      return None, ""
+                  except Exception:
+                      return None, ""
+              return current, ""
+
+          def valid_signature(html: str) -> bool:
+              if not html or len(html) < 5000:
+                  return False
+              if "Acesso negado." in html and "challenge-platform" in html:
+                  return False
+              has_brand = bool(re.search(r"rede\s*canais|redecanais", html, re.I))
+              has_structure = bool(re.search(r"/x/v/|/player|cat_|temporada|dublado|legendado", html, re.I))
+              return has_brand and has_structure
+
+          found_origin = None
+          for cand in CANDIDATES:
+              final_url, html = follow_redirects(cand)
+              if final_url and valid_signature(html):
+                  m = re.match(r"^(https?://[^/]+)", final_url)
+                  if m:
+                      found_origin = m.group(1)
+                      break
+
+          if not found_origin:
+              print("No valid domain found in this run; keeping current.")
+              with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+                  f.write("updated=false\n")
+              raise SystemExit(0)
+
+          # Ajuste o caminho do arquivo do seu provider se não for ExampleProvider.kt
+          target_file = None
+          for root, _, files in os.walk("."):
+              for fn in files:
+                  if fn == "ExampleProvider.kt":
+                      target_file = os.path.join(root, fn)
+                      break
+              if target_file:
+                  break
+
+          if not target_file:
+              raise SystemExit("ExampleProvider.kt not found")
+
+          with open(target_file, "r", encoding="utf-8") as f:
+              content = f.read()
+
+          new_content, count = re.subn(
+              r'(override\s+var\s+mainUrl\s*=\s*")https?://[^"]+(")',
+              rf'\g<1>{found_origin}\g<2>',
+              content,
+              count=1
+          )
+
+          changed = (count > 0 and new_content != content)
+          if changed:
+              with open(target_file, "w", encoding="utf-8") as f:
+                  f.write(new_content)
+
+          print(f"Resolved origin: {found_origin} | Changed: {changed}")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"updated={'true' if changed else 'false'}\n")
+              f.write(f"origin={found_origin}\n")
+          EOF
+
+      - name: Commit updated domain
+        if: steps.resolve.outputs.updated == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "chore(redecanais): update mainUrl to ${{ steps.resolve.outputs.origin }}"
+          git push
