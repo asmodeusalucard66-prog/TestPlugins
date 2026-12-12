@@ -2,6 +2,7 @@ package com.Goyabu
 
 import android.util.Base64
 import com.lagradost.cloudstream3.app
+import com.lagradost.cloudstream3.network.CloudflareKiller
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.Qualities
@@ -109,7 +110,6 @@ object GoyabuExtractor {
 
     fun parseStreamsFromBloggerHtml(bloggerHtml: String): List<StreamCandidate> {
         val candidates = mutableListOf<StreamCandidate>()
-        // Para antes de \" ou " para não concatenar duas entradas do streamingData
         val urlPattern =
             """https?://[A-Za-z0-9.\-]+\.googlevideo\.com/videoplayback(?:\\u003d|=)(?:\\u0026|\\u003d|[^"'\s<>\\])+""".toRegex()
 
@@ -148,19 +148,30 @@ object GoyabuExtractor {
             }
     }
 
+    private fun detectQualityFromUrl(url: String): Int {
+        return when {
+            url.contains("1080", ignoreCase = true) -> Qualities.P1080.value
+            url.contains("720", ignoreCase = true) -> Qualities.P720.value
+            url.contains("480", ignoreCase = true) -> Qualities.P480.value
+            url.contains("360", ignoreCase = true) -> Qualities.P360.value
+            url.contains("240", ignoreCase = true) -> Qualities.P240.value
+            else -> Qualities.Unknown.value
+        }
+    }
+
     suspend fun extractVideoLinks(
         episodeUrl: String,
         sourceName: String = "Goyabu",
         labelPrefix: String = "Goyabu",
+        cfKiller: CloudflareKiller = CloudflareKiller(),
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val pageHeaders = mapOf(
-            "User-Agent" to MOBILE_UA,
-            "Referer" to "https://goyabu.io/"
-        )
-
         val episodeHtml = try {
-            app.get(episodeUrl, headers = pageHeaders).text
+            app.get(
+                url = episodeUrl,
+                headers = mapOf("Referer" to "https://goyabu.io/"),
+                interceptor = cfKiller
+            ).text
         } catch (_: Exception) {
             return false
         }
@@ -175,14 +186,14 @@ object GoyabuExtractor {
         var emittedAny = false
         val emittedUrls = mutableSetOf<String>()
 
-        // Player HD (Blogger)
+        // 1. Fluxo Blogger: HTML direto -> admin-ajax.php -> batchexecute (WcwnYd)
         val bloggerTargets = extractAllBloggerTargets(episodeHtml)
         for ((bloggerUrl, token) in bloggerTargets) {
             var foundForTarget = false
 
             val bloggerHtml = try {
                 app.get(
-                    bloggerUrl,
+                    url = bloggerUrl,
                     headers = mapOf(
                         "User-Agent" to MOBILE_UA,
                         "Referer" to episodeUrl
@@ -193,8 +204,7 @@ object GoyabuExtractor {
             }
 
             if (bloggerHtml.isNotBlank()) {
-                val streams = parseStreamsFromBloggerHtml(bloggerHtml)
-                for (stream in streams) {
+                for (stream in parseStreamsFromBloggerHtml(bloggerHtml)) {
                     if (!emittedUrls.add(stream.url)) continue
                     val tagSuffix = when {
                         stream.mimeType.contains("mp4", true) -> "MP4"
@@ -223,14 +233,15 @@ object GoyabuExtractor {
                 val ajaxRaw = try {
                     app.post(
                         url = "https://goyabu.io/wp-admin/admin-ajax.php",
-                        headers = pageHeaders + mapOf(
+                        headers = mapOf(
                             "Referer" to episodeUrl,
                             "X-Requested-With" to "XMLHttpRequest"
                         ),
                         data = mapOf(
                             "action" to "decode_blogger_video",
                             "token" to token
-                        )
+                        ),
+                        interceptor = cfKiller
                     ).text
                 } catch (_: Exception) {
                     ""
@@ -309,6 +320,85 @@ object GoyabuExtractor {
                         )
                         emittedAny = true
                     }
+                }
+            }
+        }
+
+        // 2. Fallback direto/embed no HTML do episódio (ex.: .mp4, .m3u8, kinescope.io/embed)
+        if (!emittedAny && episodeHtml.isNotBlank()) {
+            val directHeaders = mapOf(
+                "User-Agent" to MOBILE_UA,
+                "Referer" to episodeUrl,
+                "Origin" to "https://goyabu.io",
+                "Range" to "bytes=0-"
+            )
+
+            val mediaRegex =
+                """https?://[^\s"'<>()\\]+(?:\.mp4|\.m3u8|kinescope\.io/embed/[^\s"'<>()\\]+)[^\s"'<>()\\]*""".toRegex()
+
+            mediaRegex.findAll(episodeHtml).forEach { match ->
+                val cleaned = cleanEscaped(match.value)
+                if (cleaned.isBlank() || !emittedUrls.add(cleaned)) return@forEach
+
+                val isM3u8 = cleaned.contains(".m3u8", ignoreCase = true)
+                val isKinescope = cleaned.contains("kinescope.io/embed/", ignoreCase = true)
+
+                if (isKinescope) {
+                    val embedHtml = try {
+                        app.get(
+                            url = cleaned,
+                            headers = mapOf(
+                                "User-Agent" to MOBILE_UA,
+                                "Referer" to episodeUrl
+                            )
+                        ).text
+                    } catch (_: Exception) {
+                        ""
+                    }
+
+                    val innerStreams = Regex("""https?://[^\s"'<>()\\]+(?:\.mp4|\.m3u8)[^\s"'<>()\\]*""")
+                        .findAll(embedHtml)
+                        .map { cleanEscaped(it.value) }
+                        .filter { it.isNotBlank() && emittedUrls.add(it) }
+                        .toList()
+
+                    if (innerStreams.isNotEmpty()) {
+                        for (streamUrl in innerStreams) {
+                            val streamIsM3u8 = streamUrl.contains(".m3u8", ignoreCase = true)
+                            callback(
+                                newExtractorLink(
+                                    source = sourceName,
+                                    name = "$labelPrefix Kinescope",
+                                    url = streamUrl,
+                                    type = if (streamIsM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+                                ) {
+                                    this.quality = detectQualityFromUrl(streamUrl)
+                                    this.referer = cleaned
+                                    this.headers = mapOf(
+                                        "User-Agent" to MOBILE_UA,
+                                        "Referer" to cleaned,
+                                        "Origin" to "https://kinescope.io",
+                                        "Range" to "bytes=0-"
+                                    )
+                                }
+                            )
+                            emittedAny = true
+                        }
+                    }
+                } else {
+                    callback(
+                        newExtractorLink(
+                            source = sourceName,
+                            name = "$labelPrefix ${if (isM3u8) "HLS" else "MP4"}",
+                            url = cleaned,
+                            type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+                        ) {
+                            this.quality = detectQualityFromUrl(cleaned)
+                            this.referer = episodeUrl
+                            this.headers = directHeaders
+                        }
+                    )
+                    emittedAny = true
                 }
             }
         }
