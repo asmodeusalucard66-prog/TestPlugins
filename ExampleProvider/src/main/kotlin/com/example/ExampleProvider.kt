@@ -6,7 +6,7 @@ import org.jsoup.nodes.Element
 import java.net.URLEncoder
 
 class ExampleProvider : MainAPI() {
-    override var mainUrl = "https://www.redecanais.bi/"
+    override var mainUrl = "https://www.redecanais.bi"
     override var name = "RedeCanais"
     override val hasMainPage = true
     override var lang = "pt-br"
@@ -110,6 +110,7 @@ class ExampleProvider : MainAPI() {
             if (!isInvalidUrl(href) && title.isNotBlank()) {
                 val cleanHref = href!!
                 val isSeries = cleanHref.contains("lista-de-episodios", ignoreCase = true) ||
+                    cleanHref.contains("temporada", ignoreCase = true) ||
                     title.contains("Temporada", ignoreCase = true) ||
                     title.contains("Episódio", ignoreCase = true)
                 if (isSeries) {
@@ -135,12 +136,15 @@ class ExampleProvider : MainAPI() {
             val cleanUrl = fixUrl(url)
             if (isInvalidUrl(cleanUrl)) return null
 
-            val doc = app.get(cleanUrl).document
+            val resp = app.get(cleanUrl)
+            val html = resp.text
+            val doc = resp.document
 
             val rawTitle: String = doc.selectFirst("h1[itemprop=name], .pm-video-heading h1, h1")?.text()?.trim()
                 ?.takeIf { it.isNotBlank() }
                 ?: doc.selectFirst("meta[property=og:title]")?.attr("content")
                     ?.substringBefore(" - RedeCanais")
+                    ?.substringBefore(" | RedeCanais")
                     ?.trim()
                     ?.takeIf { it.isNotBlank() }
                 ?: "Sem Título"
@@ -163,6 +167,8 @@ class ExampleProvider : MainAPI() {
             }
 
             val episodes = mutableListOf<Episode>()
+
+            // 1. Caso seja uma página de "lista-de-episodios"
             if (descContainer != null) {
                 var currentSeason = 1
                 var epCounter = 0
@@ -208,9 +214,39 @@ class ExampleProvider : MainAPI() {
                 }
             }
 
+            // 2. Caso o usuário tenha aberto diretamente a página de um episódio (ex: pela busca)
+            if (episodes.isEmpty()) {
+                val epsJsonMatch = Regex("""eps\s*=\s*\{([^}]+)\}""").find(html)?.groupValues?.getOrNull(1)
+                if (!epsJsonMatch.isNullOrBlank()) {
+                    val epEntryRegex = Regex(""""(\d+)-(\d+)"\s*:\s*"([^"]+)"""")
+                    val parsedEps = epEntryRegex.findAll(epsJsonMatch).mapNotNull { m ->
+                        val s = m.groupValues[1].toIntOrNull() ?: 1
+                        val e = m.groupValues[2].toIntOrNull() ?: 1
+                        val epHref = fixUrlNull(m.groupValues[3].replace("\\/", "/")) ?: return@mapNotNull null
+                        Triple(s, e, epHref)
+                    }.sortedWith(compareBy({ it.first }, { it.second })).toList()
+
+                    for ((s, e, epHref) in parsedEps) {
+                        episodes.add(
+                            newEpisode(epHref) {
+                                this.name = "Episódio ${e.toString().padStart(2, '0')}"
+                                this.season = s
+                                this.episode = e
+                                this.posterUrl = poster
+                            }
+                        )
+                    }
+                }
+            }
+
             val uniqueEpisodes = episodes.distinctBy { it.data }
             if (uniqueEpisodes.isNotEmpty()) {
-                return newTvSeriesLoadResponse(rawTitle, cleanUrl, TvType.TvSeries, uniqueEpisodes) {
+                val seriesTitle = rawTitle.substringBefore(" - 1ª Temporada")
+                    .substringBefore(" - Temporada")
+                    .trim()
+                    .ifBlank { rawTitle }
+
+                return newTvSeriesLoadResponse(seriesTitle, cleanUrl, TvType.TvSeries, uniqueEpisodes) {
                     this.posterUrl = poster
                     this.plot = plot
                 }
@@ -234,11 +270,12 @@ class ExampleProvider : MainAPI() {
         return try {
             if (isInvalidUrl(data)) return false
             val pageUrl = fixUrl(data)
-            val pageResp = app.get(pageUrl)
+            val mobileUa = "Mozilla/5.0 (Linux; Android 10; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Mobile Safari/537.36"
+
+            val pageResp = app.get(pageUrl, headers = mapOf("User-Agent" to mobileUa))
             val html = pageResp.text.replace("\\/", "/")
             val doc = pageResp.document
 
-            val mobileUa = "Mozilla/5.0 (Linux; Android 10; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Mobile Safari/537.36"
             val baseHeaders = mapOf(
                 "Referer" to pageUrl,
                 "Origin" to mainUrl,
@@ -280,82 +317,90 @@ class ExampleProvider : MainAPI() {
                 )
             }
 
-            for (match in directMediaRegex.findAll(html)) {
-                emitMedia(match.value, pageUrl, "Page")
-            }
+            // 1. Pega o iframe real (#rcPlayer com src="/x/v/...") antes do embed_url genérico
+            val iframeSrc: String? = doc.selectFirst("iframe#rcPlayer, iframe[name=Player], iframe[src*=/x/v/], iframe[src*=/player3/]")
+                ?.attr("src")
+                ?.takeIf { !isInvalidUrl(it) }
+                ?: Regex("""embed_url\s*:\s*["']([^"']+)["']""").find(html)?.groupValues?.getOrNull(1)
 
-            val embedPath: String? = Regex("""embed_url\s*:\s*["']([^"']+)["']""")
-                .find(html)?.groupValues?.getOrNull(1)
-                ?: doc.selectFirst("iframe[name=Player], iframe#rcPlayer, iframe[src*=/x/v/], iframe[src*=/player3/], iframe[src*=embed]")
-                    ?.attr("src")
-
-            val embedUrl = fixUrlNull(embedPath)
+            val embedUrl = fixUrlNull(iframeSrc)
             if (embedUrl != null && !isInvalidUrl(embedUrl)) {
-                val embedText = app.get(embedUrl, headers = baseHeaders).text.replace("\\/", "/")
+                val playerResp = app.get(embedUrl, headers = baseHeaders, allowRedirects = true)
+                val playerUrl = playerResp.url.ifBlank { embedUrl }
+                val playerHtml = playerResp.text.replace("\\/", "/")
 
-                for (match in directMediaRegex.findAll(embedText)) {
-                    emitMedia(match.value, embedUrl, "Embed")
-                }
+                val blocked = playerResp.code == 403 ||
+                    playerHtml.contains("Acesso negado.", ignoreCase = true) ||
+                    playerHtml.contains("challenge-platform", ignoreCase = true)
 
-                val xRoutes = Regex(
-                    """(?:/x/(?:p|v|api/play|leg)/[^\s"'<>\\]+|https?://[^\s"'<>\\]+/x/(?:p|v|api/play|leg)/[^\s"'<>\\]+)""",
-                    RegexOption.IGNORE_CASE
-                )
-                    .findAll(embedText)
-                    .mapNotNull { fixUrlNull(it.value) }
-                    .distinct()
-                    .toList()
-
-                val playerReferer = xRoutes.firstOrNull { it.contains("/x/p/", ignoreCase = true) } ?: embedUrl
-
-                for (routeUrl in xRoutes) {
-                    if (routeUrl.contains("/x/leg/", ignoreCase = true)) {
-                        subtitleCallback.invoke(SubtitleFile("Português", routeUrl))
-                        continue
+                if (!blocked) {
+                    for (match in directMediaRegex.findAll(playerHtml)) {
+                        emitMedia(match.value, playerUrl, "Player")
                     }
 
-                    val routeResp = app.get(
-                        routeUrl,
-                        headers = baseHeaders + ("Referer" to playerReferer),
-                        allowRedirects = false
+                    val tokenFromUrl = Regex("""[?&]p=([^&"'\s]+)""").find(playerUrl)?.groupValues?.getOrNull(1)
+                    val tokenFromHtml = Regex("""qCID-[A-Za-z0-9_-]+""").find(playerHtml)?.value
+                    val token = tokenFromUrl ?: tokenFromHtml
+
+                    val apiCandidates = mutableListOf<String>()
+                    if (!token.isNullOrBlank()) {
+                        apiCandidates.add("$mainUrl/x/api/play/$token")
+                        subtitleCallback.invoke(SubtitleFile("Português", "$mainUrl/x/leg/$token"))
+                    }
+
+                    Regex("""(?:/x/api/play/[^\s"'<>\\]+|https?://[^\s"'<>\\]+/x/api/play/[^\s"'<>\\]+)""")
+                        .findAll(playerHtml)
+                        .mapNotNullTo(apiCandidates) { fixUrlNull(it.value) }
+
+                    val playerHeaders = mapOf(
+                        "User-Agent" to mobileUa,
+                        "Referer" to playerUrl,
+                        "Origin" to mainUrl,
+                        "X-Requested-With" to "XMLHttpRequest"
                     )
 
-                    val redirectLoc = routeResp.headers["Location"] ?: routeResp.headers["location"]
-                    if (!redirectLoc.isNullOrBlank()) {
-                        val resolvedRedirect = fixUrlNull(redirectLoc)
-                        if (resolvedRedirect != null && (resolvedRedirect.contains(".mp4", true) || resolvedRedirect.contains(".m3u8", true))) {
-                            emitMedia(resolvedRedirect, routeUrl, "Redirect")
+                    for (apiUrl in apiCandidates.distinct()) {
+                        val apiResp = app.get(apiUrl, headers = playerHeaders, allowRedirects = true)
+                        val finalApiUrl = apiResp.url
+                        if (finalApiUrl.contains(".mp4", true) || finalApiUrl.contains(".m3u8", true)) {
+                            emitMedia(finalApiUrl, playerUrl, "Stream")
                             continue
                         }
-                    }
 
-                    val routeText = routeResp.text.replace("\\/", "/")
+                        val apiText = apiResp.text.replace("\\/", "/")
+                        for (match in directMediaRegex.findAll(apiText)) {
+                            emitMedia(match.value, playerUrl, "API")
+                        }
 
-                    for (match in directMediaRegex.findAll(routeText)) {
-                        emitMedia(match.value, routeUrl, "X-API")
-                    }
+                        val jsonMatches = Regex(
+                            """["']?(?:url|file|src|stream|link|playUrl|videoUrl|source)["']?\s*[:=]\s*["'](https?://[^"']+)["']""",
+                            RegexOption.IGNORE_CASE
+                        ).findAll(apiText)
 
-                    val jsonMatches = Regex(
-                        """["']?(?:url|file|src|stream|link|playUrl|videoUrl)["']?\s*[:=]\s*["'](https?://[^"']+)["']""",
-                        RegexOption.IGNORE_CASE
-                    ).findAll(routeText)
-
-                    for (m in jsonMatches) {
-                        val candidate = m.groupValues.getOrNull(1).orEmpty()
-                        if (candidate.contains(".mp4", true) || candidate.contains(".m3u8", true)) {
-                            emitMedia(candidate, routeUrl, "JSON")
+                        for (m in jsonMatches) {
+                            val candidate = m.groupValues.getOrNull(1).orEmpty()
+                            if (candidate.contains(".mp4", true) || candidate.contains(".m3u8", true)) {
+                                emitMedia(candidate, playerUrl, "JSON")
+                            }
                         }
                     }
                 }
+
+                // Fallback caso /x/v/ esteja bloqueado (403) ou não tenha retornado stream direto
+                if (!found) {
+                    loadExtractor(embedUrl, pageUrl, subtitleCallback, callback)
+                }
             }
 
+            // 2. Fallback para o player antigo (data-antigo="/player3/server.php?...")
             if (!found) {
                 val legacyPath = doc.selectFirst("iframe[data-antigo]")?.attr("data-antigo")
                 val legacyUrl = fixUrlNull(legacyPath)
                 if (legacyUrl != null && !isInvalidUrl(legacyUrl)) {
-                    val legacyText = app.get(legacyUrl, headers = baseHeaders).text.replace("\\/", "/")
+                    val legacyResp = app.get(legacyUrl, headers = baseHeaders, allowRedirects = true)
+                    val legacyText = legacyResp.text.replace("\\/", "/")
                     for (match in directMediaRegex.findAll(legacyText)) {
-                        emitMedia(match.value, legacyUrl, "Legacy")
+                        emitMedia(match.value, legacyResp.url.ifBlank { legacyUrl }, "Legacy")
                     }
                 }
             }
