@@ -27,28 +27,40 @@ class Goyabu(override var mainUrl: String = "https://goyabu.io") : MainAPI() {
         "$mainUrl/lancamentos/page/" to "Lançamentos"
     )
 
+    private fun parseSearchCard(el: org.jsoup.nodes.Element): SearchResponse? {
+        val linkEl = el.selectFirst("a[href*='/anime/']") ?: el.selectFirst("a[href]") ?: return null
+        val rawHref: String? = linkEl.attr("href")
+        if (rawHref.isNullOrBlank()) return null
+        val href: String = fixUrl(rawHref)
+
+        val rawTitle: String? = el.selectFirst("h2, h3, .title, .headTitle")?.text()
+            ?: linkEl.attr("title")
+        val title: String = rawTitle?.trim().orEmpty()
+        if (title.isBlank()) return null
+
+        val imgEl = el.selectFirst("img")
+        val dataSrc: String? = imgEl?.attr("data-src")
+        val src: String? = imgEl?.attr("src")
+        val chosenImg: String = when {
+            !dataSrc.isNullOrBlank() -> dataSrc
+            !src.isNullOrBlank() -> src
+            else -> ""
+        }
+        val poster: String? = if (chosenImg.isNotBlank()) fixUrl(chosenImg) else null
+
+        return newAnimeSearchResponse(title, href, TvType.Anime) {
+            if (poster != null) {
+                posterUrl = poster
+            }
+        }
+    }
+
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         val url: String = if (page <= 1) request.data.removeSuffix("page/") else "${request.data}$page/"
         val doc = app.get(url, headers = headersFor("$mainUrl/")).document
-        val items = doc.select("article, .anime-card, .item, .post").mapNotNull { el ->
-            val link = el.selectFirst("a[href*='/anime/']") ?: el.selectFirst("a[href]") ?: return@mapNotNull null
-            val href: String = fixUrl(link.attr("href"))
-            val title: String = (el.selectFirst("h2, h3, .title, .headTitle")?.text()
-                ?: link.attr("title")).trim()
-            if (title.isBlank()) return@mapNotNull null
-
-            val rawImg: String = el.selectFirst("img")?.let { img ->
-                val ds = img.attr("data-src")
-                if (ds.isNotBlank()) ds else img.attr("src")
-            } ?: ""
-            val poster: String? = if (rawImg.isNotBlank()) fixUrl(rawImg) else null
-
-            newAnimeSearchResponse(title, href, TvType.Anime) {
-                if (poster != null) {
-                    posterUrl = poster
-                }
-            }
-        }.distinctBy { it.url }
+        val items = doc.select("article, .anime-card, .item, .post")
+            .mapNotNull { el -> parseSearchCard(el) }
+            .distinctBy { it.url }
 
         return newHomePageResponse(request.name, items)
     }
@@ -59,49 +71,43 @@ class Goyabu(override var mainUrl: String = "https://goyabu.io") : MainAPI() {
         val encoded: String = URLEncoder.encode(clean, "UTF-8")
         val doc = app.get("$mainUrl/?s=$encoded", headers = headersFor("$mainUrl/")).document
 
-        return doc.select("article, .anime-card, .item, .post").mapNotNull { el ->
-            val link = el.selectFirst("a[href*='/anime/']") ?: el.selectFirst("a[href]") ?: return@mapNotNull null
-            val href: String = fixUrl(link.attr("href"))
-            val title: String = (el.selectFirst("h2, h3, .title, .headTitle")?.text()
-                ?: link.attr("title")).trim()
-            if (title.isBlank()) return@mapNotNull null
-
-            val rawImg: String = el.selectFirst("img")?.let { img ->
-                val ds = img.attr("data-src")
-                if (ds.isNotBlank()) ds else img.attr("src")
-            } ?: ""
-            val poster: String? = if (rawImg.isNotBlank()) fixUrl(rawImg) else null
-
-            newAnimeSearchResponse(title, href, TvType.Anime) {
-                if (poster != null) {
-                    posterUrl = poster
-                }
-            }
-        }.distinctBy { it.url }
+        return doc.select("article, .anime-card, .item, .post")
+            .mapNotNull { el -> parseSearchCard(el) }
+            .distinctBy { it.url }
     }
 
     override suspend fun load(url: String): LoadResponse {
         val fixedUrl: String = fixUrl(url)
         val doc = app.get(fixedUrl, headers = headersFor("$mainUrl/")).document
 
-        val title: String = (doc.selectFirst("h1, .headTitle, .title-post")?.text()
-            ?: "Anime").trim().ifBlank { "Anime" }
+        val rawTitle: String? = doc.selectFirst("h1, .headTitle, .title-post")?.text()
+        val title: String = rawTitle?.trim()?.ifBlank { "Anime" } ?: "Anime"
 
-        val rawPoster: String = doc.selectFirst("meta[property='og:image']")?.attr("content")
-            ?: doc.selectFirst("img.cover, .poster img, .thumb img")?.attr("src")
-            ?: ""
-        val poster: String? = if (rawPoster.isNotBlank()) fixUrl(rawPoster) else null
+        val ogImg: String? = doc.selectFirst("meta[property='og:image']")?.attr("content")
+        val coverImg: String? = doc.selectFirst("img.cover, .poster img, .thumb img")?.attr("src")
+        val chosenPoster: String = when {
+            !ogImg.isNullOrBlank() -> ogImg
+            !coverImg.isNullOrBlank() -> coverImg
+            else -> ""
+        }
+        val poster: String? = if (chosenPoster.isNotBlank()) fixUrl(chosenPoster) else null
 
-        val plot: String? = (doc.selectFirst("meta[name='description']")?.attr("content")
-            ?: doc.selectFirst(".sinopse, .wp-content p")?.text())?.trim()
+        val rawPlot: String? = doc.selectFirst("meta[name='description']")?.attr("content")
+            ?: doc.selectFirst(".sinopse, .wp-content p")?.text()
+        val plot: String? = rawPlot?.trim()
 
         val episodes = doc.select("#episodios-player a[href], .episodes-list a[href], .episodios a[href]")
             .mapIndexedNotNull { index, a ->
-                val epUrl: String = fixUrl(a.attr("href"))
+                val rawEpUrl: String? = a.attr("href")
+                if (rawEpUrl.isNullOrBlank()) return@mapIndexedNotNull null
+                val epUrl: String = fixUrl(rawEpUrl)
                 if (epUrl.isBlank() || epUrl == fixedUrl) return@mapIndexedNotNull null
-                val epNum: Int = a.selectFirst(".ep-num")?.text()?.trim()?.toIntOrNull()
-                    ?: Regex("""(\d+)""").find(a.text())?.groupValues?.get(1)?.toIntOrNull()
+
+                val rawEpNum: String? = a.selectFirst(".ep-num")?.text()
+                val epNum: Int = rawEpNum?.trim()?.toIntOrNull()
+                    ?: Regex("""(\d+)""").find(a.text())?.groupValues?.getOrNull(1)?.toIntOrNull()
                     ?: (index + 1)
+
                 newEpisode(epUrl) {
                     name = "Episódio $epNum"
                     episode = epNum
