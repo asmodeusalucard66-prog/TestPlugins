@@ -28,21 +28,25 @@ class Goyabu(override var mainUrl: String = "https://goyabu.io") : MainAPI() {
     )
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
-        val url = if (page <= 1) request.data.removeSuffix("page/") else "${request.data}$page/"
+        val url: String = if (page <= 1) request.data.removeSuffix("page/") else "${request.data}$page/"
         val doc = app.get(url, headers = headersFor("$mainUrl/")).document
         val items = doc.select("article, .anime-card, .item, .post").mapNotNull { el ->
             val link = el.selectFirst("a[href*='/anime/']") ?: el.selectFirst("a[href]") ?: return@mapNotNull null
-            val href = fixUrl(link.attr("href"))
-            val title = el.selectFirst("h2, h3, .title, .headTitle")?.text()?.trim()
-                ?: link.attr("title").trim()
-                ?: return@mapNotNull null
+            val href: String = fixUrl(link.attr("href"))
+            val title: String = (el.selectFirst("h2, h3, .title, .headTitle")?.text()
+                ?: link.attr("title")).trim()
             if (title.isBlank()) return@mapNotNull null
-            val rawImg = el.selectFirst("img")?.let { img ->
-                img.attr("data-src").ifBlank { img.attr("src") }
-            }.orEmpty()
+
+            val rawImg: String = el.selectFirst("img")?.let { img ->
+                val ds = img.attr("data-src")
+                if (ds.isNotBlank()) ds else img.attr("src")
+            } ?: ""
             val poster: String? = if (rawImg.isNotBlank()) fixUrl(rawImg) else null
+
             newAnimeSearchResponse(title, href, TvType.Anime) {
-                posterUrl = poster
+                if (poster != null) {
+                    posterUrl = poster
+                }
             }
         }.distinctBy { it.url }
 
@@ -57,42 +61,45 @@ class Goyabu(override var mainUrl: String = "https://goyabu.io") : MainAPI() {
 
         return doc.select("article, .anime-card, .item, .post").mapNotNull { el ->
             val link = el.selectFirst("a[href*='/anime/']") ?: el.selectFirst("a[href]") ?: return@mapNotNull null
-            val href = fixUrl(link.attr("href"))
-            val title = el.selectFirst("h2, h3, .title, .headTitle")?.text()?.trim()
-                ?: link.attr("title").trim()
-                ?: return@mapNotNull null
+            val href: String = fixUrl(link.attr("href"))
+            val title: String = (el.selectFirst("h2, h3, .title, .headTitle")?.text()
+                ?: link.attr("title")).trim()
             if (title.isBlank()) return@mapNotNull null
-            val rawImg = el.selectFirst("img")?.let { img ->
-                img.attr("data-src").ifBlank { img.attr("src") }
-            }.orEmpty()
+
+            val rawImg: String = el.selectFirst("img")?.let { img ->
+                val ds = img.attr("data-src")
+                if (ds.isNotBlank()) ds else img.attr("src")
+            } ?: ""
             val poster: String? = if (rawImg.isNotBlank()) fixUrl(rawImg) else null
+
             newAnimeSearchResponse(title, href, TvType.Anime) {
-                posterUrl = poster
+                if (poster != null) {
+                    posterUrl = poster
+                }
             }
         }.distinctBy { it.url }
     }
 
     override suspend fun load(url: String): LoadResponse {
-        val fixedUrl = fixUrl(url)
+        val fixedUrl: String = fixUrl(url)
         val doc = app.get(fixedUrl, headers = headersFor("$mainUrl/")).document
 
-        val title = doc.selectFirst("h1, .headTitle, .title-post")?.text()?.trim()
-            ?.ifBlank { "Anime" }
-            ?: "Anime"
+        val title: String = (doc.selectFirst("h1, .headTitle, .title-post")?.text()
+            ?: "Anime").trim().ifBlank { "Anime" }
 
-        val rawPoster = doc.selectFirst("meta[property='og:image']")?.attr("content")
+        val rawPoster: String = doc.selectFirst("meta[property='og:image']")?.attr("content")
             ?: doc.selectFirst("img.cover, .poster img, .thumb img")?.attr("src")
             ?: ""
         val poster: String? = if (rawPoster.isNotBlank()) fixUrl(rawPoster) else null
 
-        val plot = doc.selectFirst("meta[name='description']")?.attr("content")
-            ?: doc.selectFirst(".sinopse, .wp-content p")?.text()?.trim()
+        val plot: String? = (doc.selectFirst("meta[name='description']")?.attr("content")
+            ?: doc.selectFirst(".sinopse, .wp-content p")?.text())?.trim()
 
         val episodes = doc.select("#episodios-player a[href], .episodes-list a[href], .episodios a[href]")
             .mapIndexedNotNull { index, a ->
-                val epUrl = fixUrl(a.attr("href"))
+                val epUrl: String = fixUrl(a.attr("href"))
                 if (epUrl.isBlank() || epUrl == fixedUrl) return@mapIndexedNotNull null
-                val epNum = a.selectFirst(".ep-num")?.text()?.trim()?.toIntOrNull()
+                val epNum: Int = a.selectFirst(".ep-num")?.text()?.trim()?.toIntOrNull()
                     ?: Regex("""(\d+)""").find(a.text())?.groupValues?.get(1)?.toIntOrNull()
                     ?: (index + 1)
                 newEpisode(epUrl) {
@@ -110,7 +117,9 @@ class Goyabu(override var mainUrl: String = "https://goyabu.io") : MainAPI() {
         }
 
         return newAnimeLoadResponse(title, fixedUrl, TvType.Anime) {
-            posterUrl = poster
+            if (poster != null) {
+                posterUrl = poster
+            }
             this.plot = plot
             addEpisodes(dubStatus, episodes)
         }
@@ -122,7 +131,7 @@ class Goyabu(override var mainUrl: String = "https://goyabu.io") : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val episodeUrl = fixUrl(data)
+        val episodeUrl: String = fixUrl(data)
         return GoyabuExtractor.extractVideoLinks(
             episodeUrl = episodeUrl,
             sourceName = name,
