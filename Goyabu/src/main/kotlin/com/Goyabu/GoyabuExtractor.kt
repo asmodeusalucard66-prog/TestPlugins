@@ -1,272 +1,143 @@
 package com.Goyabu
 
-import android.annotation.SuppressLint
-import android.content.Context
-import android.os.Handler
-import android.os.Looper
 import android.util.Base64
-import android.webkit.CookieManager
-import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
-import com.lagradost.cloudstream3.app
+import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.network.CloudflareKiller
 import com.lagradost.cloudstream3.utils.ExtractorLink
-import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream3.utils.newExtractorLink
-import org.json.JSONArray
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
+import java.net.URI
 import java.net.URLDecoder
-import java.util.UUID
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
 
 object GoyabuExtractor {
-    private const val MOBILE_UA =
+
+    private const val DEFAULT_UA =
         "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
 
-    private val itagQualityMap = mapOf(
-        37 to Qualities.P1080.value,
-        22 to Qualities.P720.value,
-        59 to Qualities.P480.value,
-        35 to Qualities.P480.value,
-        18 to Qualities.P360.value,
-        34 to Qualities.P360.value,
-        5 to Qualities.P240.value,
-        13 to Qualities.P144.value
-    )
-
-    private val itagPriority = listOf(37, 22, 18, 59, 35, 34, 5, 13)
-
-    data class StreamCandidate(
-        val url: String,
-        val itag: Int,
-        val quality: Int,
-        val mimeType: String
-    )
-
-    fun cleanEscaped(raw: String): String {
-        val unescapedUnicode = Regex("""\\u([0-9a-fA-F]{4})""").replace(raw) { m ->
-            try {
-                m.groupValues[1].toInt(16).toChar().toString()
-            } catch (_: Exception) {
-                ""
-            }
-        }
-        return unescapedUnicode
-            .replace("\\\"", "\"")
-            .replace("\\\\", "\\")
-            .replace("\\/", "/")
-            .replace("&amp;", "&")
+    private fun unescapeBloggerText(raw: String): String {
+        return raw
             .replace("&quot;", "\"")
-            .substringBefore("\"")
-            .substringBefore("'")
-            .trim()
-            .removeSuffix("\\")
-            .trim('"', '\'', ',', ']', '}')
+            .replace("&amp;", "&")
+            .replace("\\u0026", "&")
+            .replace("\\u003d", "=")
+            .replace("\\/", "/")
     }
 
-    // Ordem confirmada no Goyabu: Base64 decode primeiro, reversed() depois
-    fun decryptBloggerUrl(encrypted: String?): String? {
-        if (encrypted.isNullOrBlank()) return null
+    private fun decodeBase64ReversedUrl(encoded: String): String? {
+        val clean = encoded.trim()
+        if (clean.isBlank()) return null
         return try {
-            val cleaned = encrypted.trim().replace('-', '+').replace('_', '/')
-            val padded = cleaned + "=".repeat((4 - cleaned.length % 4) % 4)
-            String(Base64.decode(padded, Base64.DEFAULT), Charsets.UTF_8).reversed()
+            val decoded = String(Base64.decode(clean, Base64.DEFAULT), Charsets.UTF_8)
+            decoded.reversed().takeIf { it.startsWith("http") }
         } catch (_: Exception) {
             null
         }
     }
 
-    fun extractAllBloggerTargets(html: String): List<Pair<String, String?>> {
-        val tokenRegex = """token=([A-Za-z0-9_\-]+)""".toRegex()
-        val found = linkedMapOf<String, String?>()
+    private fun extractBloggerVideoUrl(html: String): String? {
+        val unescaped = unescapeBloggerText(html)
 
-        Regex("""https?://www\.blogger\.com/video\.g\?token=[A-Za-z0-9_\-]+""")
-            .findAll(html)
-            .forEach { m ->
-                val url = cleanEscaped(m.value)
-                val tok = tokenRegex.find(url)?.groupValues?.getOrNull(1)
-                found.putIfAbsent(url, tok)
-            }
+        val directRegex = Regex("""https?://(?:www\.)?blogger\.com/video\.g\?token=[A-Za-z0-9_\-\.]+""")
+        directRegex.find(unescaped)?.value?.let { return it }
 
-        Regex(""""blogger_token"\s*:\s*"([^"]+)"""")
-            .findAll(html)
-            .forEach { m ->
-                val tok = m.groupValues[1].trim()
-                if (tok.isNotBlank()) {
-                    found.putIfAbsent("https://www.blogger.com/video.g?token=$tok", tok)
-                }
-            }
-
-        val encRegexes = listOf(
-            """data-blogger-url-encrypted="([^"]+)"""".toRegex(),
-            """"url_encrypted"\s*:\s*"([^"]+)"""".toRegex()
+        val tokenRegexes = listOf(
+            Regex(""""blogger_token"\s*:\s*"([^"]+)""""),
+            Regex("""blogger_token['"]?\s*[:=]\s*['"]([^'"]+)['"]""")
         )
-        for (regex in encRegexes) {
-            regex.findAll(html).forEach { m ->
-                val decrypted = decryptBloggerUrl(m.groupValues[1]) ?: return@forEach
-                val tok = tokenRegex.find(decrypted)?.groupValues?.getOrNull(1)
-                val fullUrl = when {
-                    decrypted.startsWith("http") -> decrypted
-                    !tok.isNullOrBlank() -> "https://www.blogger.com/video.g?token=$tok"
-                    else -> null
-                }
-                if (!fullUrl.isNullOrBlank()) {
-                    found.putIfAbsent(fullUrl, tok)
-                }
+        for (regex in tokenRegexes) {
+            val token = regex.find(unescaped)?.groupValues?.getOrNull(1)?.trim()
+            if (!token.isNullOrBlank()) {
+                return "https://www.blogger.com/video.g?token=$token"
             }
         }
 
-        return found.entries.map { it.key to it.value }
-    }
-
-    fun parseStreamsFromBloggerHtml(bloggerHtml: String): List<StreamCandidate> {
-        val candidates = mutableListOf<StreamCandidate>()
-        val urlPattern =
-            """https?://[A-Za-z0-9.\-]+\.googlevideo\.com/videoplayback(?:\\u003d|=)(?:\\u0026|\\u003d|[^"'\s<>\\])+""".toRegex()
-
-        urlPattern.findAll(bloggerHtml).forEach { match ->
-            val cleanedUrl = cleanEscaped(match.value)
-            if (!cleanedUrl.contains(".googlevideo.com/videoplayback", ignoreCase = true)) {
-                return@forEach
-            }
-            if (cleanedUrl.contains("sabr=1", ignoreCase = true)) {
-                return@forEach
-            }
-
-            val itag = Regex("""[?&]itag=(\d+)""")
-                .find(cleanedUrl)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 18
-
-            val mime = Regex("""[?&]mime=([^&"'\s\\]+)""")
-                .find(cleanedUrl)?.groupValues?.getOrNull(1)
-                ?.let {
-                    try {
-                        URLDecoder.decode(it, "UTF-8")
-                    } catch (_: Exception) {
-                        it
-                    }
-                }
-                ?: if (itag == 18 || itag == 22 || itag == 37) "video/mp4" else "video/x-flv"
-
-            val quality = itagQualityMap[itag] ?: Qualities.Unknown.value
-            candidates.add(StreamCandidate(cleanedUrl, itag, quality, mime))
-        }
-
-        return candidates
-            .distinctBy { "${it.itag}_${it.url.substringBefore("?")}" }
-            .sortedBy { cand ->
-                val idx = itagPriority.indexOf(cand.itag)
-                if (idx == -1) Int.MAX_VALUE else idx
-            }
-    }
-
-    private fun detectQualityFromUrl(url: String): Int {
-        return when {
-            url.contains("1080", ignoreCase = true) -> Qualities.P1080.value
-            url.contains("720", ignoreCase = true) -> Qualities.P720.value
-            url.contains("480", ignoreCase = true) -> Qualities.P480.value
-            url.contains("360", ignoreCase = true) -> Qualities.P360.value
-            url.contains("240", ignoreCase = true) -> Qualities.P240.value
-            else -> Qualities.Unknown.value
-        }
-    }
-
-    private fun isTargetMediaUrl(url: String): Boolean {
-        if (url.isBlank()) return false
-        val isPlayback = url.contains(".googlevideo.com/videoplayback", ignoreCase = true) &&
-            !url.contains("sabr=1", ignoreCase = true)
-        val isDirectStream = Regex("""(?:\.mp4|\.m3u8)(?:$|[?#])""", RegexOption.IGNORE_CASE)
-            .containsMatchIn(url)
-        val isNoise = Regex(
-            """(?:doubleclick|googlesyndication|adservice|analytics|21wiz|dtscout|llvpn|favicon|logo|avatar|sprite)""",
-            RegexOption.IGNORE_CASE
-        ).containsMatchIn(url)
-        return !isNoise && (isPlayback || isDirectStream)
-    }
-
-    @SuppressLint("SetJavaScriptEnabled")
-    private fun captureVideoPlaybackViaWebView(
-        targetUrl: String,
-        refererUrl: String,
-        context: Context? = null,
-        timeoutMs: Long = 18_000L
-    ): String? {
-        val ctx = context ?: return null
-        val latch = CountDownLatch(1)
-        val finished = AtomicBoolean(false)
-        val capturedRef = AtomicReference<String?>(null)
-        val mainHandler = Handler(Looper.getMainLooper())
-        var webView: WebView? = null
-
-        fun finishOnce(result: String?) {
-            if (!finished.compareAndSet(false, true)) return
-            capturedRef.set(result)
-            mainHandler.post {
-                try {
-                    webView?.stopLoading()
-                    webView?.destroy()
-                } catch (_: Exception) {
-                }
-                latch.countDown()
+        val encryptedRegex = Regex("""data-blogger-url-encrypted\s*=\s*["']([^"']+)["']""")
+        val encrypted = encryptedRegex.find(unescaped)?.groupValues?.getOrNull(1).orEmpty()
+        val decrypted = decodeBase64ReversedUrl(encrypted)
+        if (!decrypted.isNullOrBlank()) {
+            if (decrypted.contains("video.g?token=")) return decrypted
+            Regex("""token=([A-Za-z0-9_\-\.]+)""").find(decrypted)?.groupValues?.getOrNull(1)?.let {
+                return "https://www.blogger.com/video.g?token=$it"
             }
         }
 
-        mainHandler.post {
+        return null
+    }
+
+    private fun extractDirectMp4Urls(html: String): List<String> {
+        val unescaped = unescapeBloggerText(html)
+        return Regex("""https?://[^\s"'<>\\]+\.mp4(?:\?[^\s"'<>\\]*)?""", RegexOption.IGNORE_CASE)
+            .findAll(unescaped)
+            .map { it.value }
+            .distinct()
+            .toList()
+    }
+
+    private fun parseVideoPlaybackFromBloggerHtml(bloggerHtml: String): List<Pair<String, Int>> {
+        val text = unescapeBloggerText(bloggerHtml)
+        val found = linkedMapOf<String, Int>()
+
+        // 1. Tenta extrair de streamingData.formats (JSON embutido no HTML do video.g)
+        val formatsMatch = Regex(""""formats"\s*:\s*(\[[\s\S]*?\])""").find(text)
+        if (formatsMatch != null) {
             try {
-                val wv = WebView(ctx).apply {
-                    webView = this
-                    settings.javaScriptEnabled = true
-                    settings.domStorageEnabled = true
-                    settings.mediaPlaybackRequiresUserGesture = false
-                    settings.userAgentString = MOBILE_UA
-                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                    CookieManager.getInstance().setAcceptCookie(true)
-                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-
-                    webViewClient = object : WebViewClient() {
-                        override fun shouldInterceptRequest(
-                            view: WebView?,
-                            request: WebResourceRequest?
-                        ): WebResourceResponse? {
-                            val url = request?.url?.toString().orEmpty()
-                            if (isTargetMediaUrl(url)) {
-                                finishOnce(url)
-                            }
-                            return super.shouldInterceptRequest(view, request)
-                        }
-
-                        override fun onLoadResource(view: WebView?, url: String?) {
-                            val u = url.orEmpty()
-                            if (isTargetMediaUrl(u)) {
-                                finishOnce(u)
-                            }
-                            super.onLoadResource(view, url)
-                        }
+                val arr = org.json.JSONArray(formatsMatch.groupValues[1])
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val url = obj.optString("url").trim()
+                    if (!url.contains("googlevideo.com/videoplayback")) continue
+                    val mime = obj.optString("mimeType")
+                    val height = obj.optInt("height", 0)
+                    val label = obj.optString("qualityLabel").replace(Regex("""\D"""), "").toIntOrNull() ?: 0
+                    val quality = when {
+                        height > 0 -> height
+                        label > 0 -> label
+                        mime.contains("mp4", ignoreCase = true) -> 360
+                        else -> 0
                     }
+                    found[url] = quality
                 }
-                wv.loadUrl(targetUrl, mapOf("Referer" to refererUrl))
             } catch (_: Exception) {
-                finishOnce(null)
+                // Continua para o fallback por regex
             }
         }
 
-        try {
-            latch.await(timeoutMs, TimeUnit.MILLISECONDS)
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
+        // 2. Fallback por regex nos URLs googlevideo.com/videoplayback
+        val pbRegex = Regex("""https?://[A-Za-z0-9.\-]*googlevideo\.com/videoplayback[^\s"'<>\\]+""")
+        for (match in pbRegex.findAll(text)) {
+            val cleanUrl = unescapeBloggerText(match.value)
+                .replace("&quot;", "")
+                .trimEnd(',', ']', '}', '"', '\'')
+            val quality = when {
+                cleanUrl.contains("itag=22") -> 720
+                cleanUrl.contains("itag=18") -> 360
+                cleanUrl.contains("itag=35") -> 480
+                cleanUrl.contains("itag=34") -> 360
+                cleanUrl.contains("itag=5") -> 240
+                cleanUrl.contains("itag=13") -> 144
+                else -> 0
+            }
+            if (!found.containsKey(cleanUrl)) {
+                found[cleanUrl] = quality
+            }
         }
 
-        if (!finished.get()) {
-            finishOnce(capturedRef.get())
-        }
+        // Prioriza video/mp4 e maior qualidade conhecida
+        return found.entries
+            .sortedWith(
+                compareByDescending> {
+                    it.key.contains("mime=video/mp4", ignoreCase = true) ||
+                        it.key.contains("mime%3Dvideo%2Fmp4", ignoreCase = true)
+                }.thenByDescending { it.value }
+            )
+            .map { it.key to it.value }
+    }
 
-        return capturedRef.get()
+    private fun isCloudflareChallenge(html: String): Boolean {
+        return html.contains("Just a moment...", ignoreCase = true) ||
+            html.contains("challenges.cloudflare.com", ignoreCase = true)
     }
 
     suspend fun extractVideoLinks(
@@ -274,192 +145,82 @@ object GoyabuExtractor {
         sourceName: String = "Goyabu",
         labelPrefix: String = "Goyabu",
         cfKiller: CloudflareKiller = CloudflareKiller(),
-        context: Context? = null,
-        callback: (ExtractorLink) -> Unit
+        cookieHeader: String? = null,
+        callback: suspend (ExtractorLink) -> Unit
     ): Boolean {
-        val episodeHtml = try {
-            app.get(
-                url = episodeUrl,
-                headers = mapOf(
-                    "User-Agent" to MOBILE_UA,
-                    "Referer" to "https://goyabu.io/"
-                ),
-                interceptor = cfKiller
-            ).text
-        } catch (_: Exception) {
-            ""
+        val uri = URI(episodeUrl)
+        val baseUrl = "${uri.scheme}://${uri.host}"
+
+        val pageHeaders = mutableMapOf(
+            "Referer" to "$baseUrl/",
+            "User-Agent" to DEFAULT_UA,
+            "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language" to "pt-BR,pt;q=0.9,en-US;q=0.8"
+        ).apply {
+            if (!cookieHeader.isNullOrBlank()) put("Cookie", cookieHeader)
         }
 
-        val bloggerHeaders = mapOf(
-            "User-Agent" to MOBILE_UA,
-            "Referer" to "https://youtube.googleapis.com/",
-            "Origin" to "https://youtube.googleapis.com",
-            "Range" to "bytes=0-"
-        )
+        val episodeResponse = withTimeoutOrNull(15_000L) {
+            try {
+                app.get(
+                    url = episodeUrl,
+                    headers = pageHeaders,
+                    interceptor = cfKiller
+                )
+            } catch (_: Exception) {
+                null
+            }
+        } ?: return false
+
+        val episodeHtml = episodeResponse.text
+        if (episodeHtml.isBlank() || isCloudflareChallenge(episodeHtml)) {
+            return false
+        }
 
         var emittedAny = false
-        val emittedUrls = mutableSetOf<String>()
 
-        // 1. Fluxo Blogger: HTML direto -> admin-ajax.php -> batchexecute (WcwnYd)
-        val bloggerTargets = extractAllBloggerTargets(episodeHtml)
-        for ((bloggerUrl, token) in bloggerTargets) {
-            var foundForTarget = false
+        // 1. Fluxo Blogger (video.g?token=... -> googlevideo.com/videoplayback)
+        val bloggerVideoUrl = extractBloggerVideoUrl(episodeHtml)
+        if (!bloggerVideoUrl.isNullOrBlank()) {
+            val bloggerHeaders = mapOf(
+                "Referer" to "$baseUrl/",
+                "User-Agent" to DEFAULT_UA,
+                "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "Accept-Language" to "pt-BR,pt;q=0.9"
+            )
 
-            val bloggerHtml = try {
-                app.get(
-                    url = bloggerUrl,
-                    headers = mapOf(
-                        "User-Agent" to MOBILE_UA,
-                        "Referer" to episodeUrl
-                    )
-                ).text
-            } catch (_: Exception) {
-                ""
-            }
+            val bloggerHtml = withTimeoutOrNull(15_000L) {
+                try {
+                    app.get(
+                        url = bloggerVideoUrl,
+                        headers = bloggerHeaders
+                    ).text
+                } catch (_: Exception) {
+                    ""
+                }
+            }.orEmpty()
 
             if (bloggerHtml.isNotBlank()) {
-                for (stream in parseStreamsFromBloggerHtml(bloggerHtml)) {
-                    if (!emittedUrls.add(stream.url)) continue
-                    val tagSuffix = when {
-                        stream.mimeType.contains("mp4", true) -> "MP4"
-                        stream.mimeType.contains("flv", true) -> "FLV"
-                        stream.mimeType.contains("3gpp", true) -> "3GP"
-                        else -> stream.mimeType.substringAfter("/").uppercase()
+                val streams = parseVideoPlaybackFromBloggerHtml(bloggerHtml)
+                for ((streamUrl, q) in streams.take(3)) {
+                    val qualityValue = when {
+                        q >= 1080 -> Qualities.P1080.value
+                        q >= 720 -> Qualities.P720.value
+                        q >= 480 -> Qualities.P480.value
+                        q >= 360 -> Qualities.P360.value
+                        q >= 240 -> Qualities.P240.value
+                        else -> Qualities.Unknown.value
                     }
+                    val qLabel = if (q > 0) " ${q}p" else ""
                     callback(
                         newExtractorLink(
                             source = sourceName,
-                            name = "$labelPrefix HD ($tagSuffix)",
-                            url = stream.url,
-                            type = ExtractorLinkType.VIDEO
+                            name = "$labelPrefix Blogger$qLabel",
+                            url = streamUrl,
+                            isM3u8 = streamUrl.contains(".m3u8", ignoreCase = true)
                         ) {
-                            this.quality = stream.quality
-                            this.referer = "https://youtube.googleapis.com/"
-                            this.headers = bloggerHeaders
-                        }
-                    )
-                    emittedAny = true
-                    foundForTarget = true
-                }
-            }
-
-            if (!foundForTarget && !token.isNullOrBlank()) {
-                val ajaxRaw = try {
-                    app.post(
-                        url = "https://goyabu.io/wp-admin/admin-ajax.php",
-                        headers = mapOf(
-                            "User-Agent" to MOBILE_UA,
-                            "Referer" to episodeUrl,
-                            "X-Requested-With" to "XMLHttpRequest"
-                        ),
-                        data = mapOf(
-                            "action" to "decode_blogger_video",
-                            "token" to token
-                        ),
-                        interceptor = cfKiller
-                    ).text
-                } catch (_: Exception) {
-                    ""
-                }
-
-                if (ajaxRaw.isNotBlank()) {
-                    for (stream in parseStreamsFromBloggerHtml(ajaxRaw)) {
-                        if (!emittedUrls.add(stream.url)) continue
-                        callback(
-                            newExtractorLink(
-                                source = sourceName,
-                                name = "$labelPrefix AJAX",
-                                url = stream.url,
-                                type = ExtractorLinkType.VIDEO
-                            ) {
-                                this.quality = stream.quality
-                                this.referer = "https://youtube.googleapis.com/"
-                                this.headers = bloggerHeaders
-                            }
-                        )
-                        emittedAny = true
-                        foundForTarget = true
-                    }
-                }
-            }
-
-            if (!foundForTarget && !token.isNullOrBlank()) {
-                val batchRaw = try {
-                    val cpn = UUID.randomUUID().toString().replace("-", "").take(16)
-                    val inner = JSONArray().apply {
-                        put(token)
-                        put(JSONObject().apply {
-                            put("c", "WEB_EMBEDDED_PLAYER")
-                            put("cpn", cpn)
-                        })
-                    }.toString()
-                    val fReq = JSONArray().apply {
-                        put(JSONArray().apply {
-                            put(JSONArray().apply {
-                                put("WcwnYd")
-                                put(inner)
-                                put(JSONObject.NULL)
-                                put("generic")
-                            })
-                        })
-                    }.toString()
-
-                    app.post(
-                        url = "https://www.blogger.com/_/BloggerVideoPlayerUi/data/batchexecute?rpcids=WcwnYd&source-path=%2Fvideo.g&hl=pt-BR&rt=c",
-                        headers = mapOf(
-                            "User-Agent" to MOBILE_UA,
-                            "Referer" to "https://www.blogger.com/",
-                            "Origin" to "https://www.blogger.com",
-                            "Content-Type" to "application/x-www-form-urlencoded;charset=UTF-8"
-                        ),
-                        data = mapOf("f.req" to fReq)
-                    ).text
-                } catch (_: Exception) {
-                    ""
-                }
-
-                if (batchRaw.isNotBlank()) {
-                    for (stream in parseStreamsFromBloggerHtml(batchRaw)) {
-                        if (!emittedUrls.add(stream.url)) continue
-                        callback(
-                            newExtractorLink(
-                                source = sourceName,
-                                name = "$labelPrefix RPC",
-                                url = stream.url,
-                                type = ExtractorLinkType.VIDEO
-                            ) {
-                                this.quality = stream.quality
-                                this.referer = "https://youtube.googleapis.com/"
-                                this.headers = bloggerHeaders
-                            }
-                        )
-                        emittedAny = true
-                        foundForTarget = true
-                    }
-                }
-            }
-
-            // Fallback via WebView se o Blogger gerar o videoplayback apenas em runtime JS
-            if (!foundForTarget && context != null) {
-                val captured = captureVideoPlaybackViaWebView(
-                    targetUrl = bloggerUrl,
-                    refererUrl = episodeUrl,
-                    context = context
-                )
-                if (!captured.isNullOrBlank() && emittedUrls.add(captured)) {
-                    val isM3u8 = captured.contains(".m3u8", ignoreCase = true)
-                    val itag = Regex("""[?&]itag=(\d+)""")
-                        .find(captured)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 18
-                    callback(
-                        newExtractorLink(
-                            source = sourceName,
-                            name = "$labelPrefix Blogger",
-                            url = captured,
-                            type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
-                        ) {
-                            this.quality = if (isM3u8) detectQualityFromUrl(captured) else (itagQualityMap[itag] ?: Qualities.Unknown.value)
-                            this.referer = "https://youtube.googleapis.com/"
-                            this.headers = bloggerHeaders
+                            this.referer = "https://www.blogger.com/"
+                            this.quality = qualityValue
                         }
                     )
                     emittedAny = true
@@ -467,106 +228,19 @@ object GoyabuExtractor {
             }
         }
 
-        // 2. Fallback direto/embed no HTML do episódio (ex.: .mp4, .m3u8, kinescope.io/embed)
-        if (!emittedAny && episodeHtml.isNotBlank()) {
-            val directHeaders = mapOf(
-                "User-Agent" to MOBILE_UA,
-                "Referer" to episodeUrl,
-                "Origin" to "https://goyabu.io",
-                "Range" to "bytes=0-"
-            )
-
-            val mediaRegex =
-                """https?://[^\s"'<>()\\]+(?:\.mp4|\.m3u8|kinescope\.io/embed/[^\s"'<>()\\]+)[^\s"'<>()\\]*""".toRegex()
-
-            mediaRegex.findAll(episodeHtml).forEach { match ->
-                val cleaned = cleanEscaped(match.value)
-                if (cleaned.isBlank() || !emittedUrls.add(cleaned)) return@forEach
-
-                val isM3u8 = cleaned.contains(".m3u8", ignoreCase = true)
-                val isKinescope = cleaned.contains("kinescope.io/embed/", ignoreCase = true)
-
-                if (isKinescope) {
-                    val embedHtml = try {
-                        app.get(
-                            url = cleaned,
-                            headers = mapOf(
-                                "User-Agent" to MOBILE_UA,
-                                "Referer" to episodeUrl
-                            )
-                        ).text
-                    } catch (_: Exception) {
-                        ""
-                    }
-
-                    val innerStreams = Regex("""https?://[^\s"'<>()\\]+(?:\.mp4|\.m3u8)[^\s"'<>()\\]*""")
-                        .findAll(embedHtml)
-                        .map { cleanEscaped(it.value) }
-                        .filter { it.isNotBlank() && emittedUrls.add(it) }
-                        .toList()
-
-                    if (innerStreams.isNotEmpty()) {
-                        for (streamUrl in innerStreams) {
-                            val streamIsM3u8 = streamUrl.contains(".m3u8", ignoreCase = true)
-                            callback(
-                                newExtractorLink(
-                                    source = sourceName,
-                                    name = "$labelPrefix Kinescope",
-                                    url = streamUrl,
-                                    type = if (streamIsM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
-                                ) {
-                                    this.quality = detectQualityFromUrl(streamUrl)
-                                    this.referer = cleaned
-                                    this.headers = mapOf(
-                                        "User-Agent" to MOBILE_UA,
-                                        "Referer" to cleaned,
-                                        "Origin" to "https://kinescope.io",
-                                        "Range" to "bytes=0-"
-                                    )
-                                }
-                            )
-                            emittedAny = true
-                        }
-                    }
-                } else {
-                    callback(
-                        newExtractorLink(
-                            source = sourceName,
-                            name = "$labelPrefix ${if (isM3u8) "HLS" else "MP4"}",
-                            url = cleaned,
-                            type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
-                        ) {
-                            this.quality = detectQualityFromUrl(cleaned)
-                            this.referer = episodeUrl
-                            this.headers = directHeaders
-                        }
-                    )
-                    emittedAny = true
-                }
-            }
-        }
-
-        // 3. Último fallback: se o app.get do episódio não pegou alvos (ex.: Cloudflare/JS), abre episodeUrl no WebView
-        if (!emittedAny && context != null) {
-            val captured = captureVideoPlaybackViaWebView(
-                targetUrl = episodeUrl,
-                refererUrl = "https://goyabu.io/",
-                context = context
-            )
-            if (!captured.isNullOrBlank() && emittedUrls.add(captured)) {
-                val isM3u8 = captured.contains(".m3u8", ignoreCase = true)
-                val itag = Regex("""[?&]itag=(\d+)""")
-                    .find(captured)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 18
+        // 2. Fallback para links diretos .mp4 encontrados na página do episódio
+        if (!emittedAny) {
+            val mp4Links = extractDirectMp4Urls(episodeHtml)
+            for (mp4Url in mp4Links) {
                 callback(
                     newExtractorLink(
                         source = sourceName,
-                        name = "$labelPrefix Web",
-                        url = captured,
-                        type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+                        name = "$labelPrefix MP4",
+                        url = mp4Url,
+                        isM3u8 = false
                     ) {
-                        this.quality = if (isM3u8) detectQualityFromUrl(captured) else (itagQualityMap[itag] ?: Qualities.Unknown.value)
-                        this.referer = "https://youtube.googleapis.com/"
-                        this.headers = bloggerHeaders
+                        this.referer = episodeUrl
+                        this.quality = Qualities.Unknown.value
                     }
                 )
                 emittedAny = true
