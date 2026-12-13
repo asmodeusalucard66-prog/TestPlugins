@@ -63,11 +63,14 @@ object GoyabuExtractor {
                 val arr = JSONArray(formatsMatch.groupValues[1])
                 for (i in 0 until arr.length()) {
                     val obj = arr.optJSONObject(i) ?: continue
-                    val url = obj.optString("url").trim()
-                    if (!url.contains("googlevideo.com/videoplayback")) continue
+                    val url = unescapeText(obj.optString("url").trim())
+                    if (!url.contains("https://googlevideo.com")) continue
+                    if (url.contains("sabr=1")) continue
                     val mime = obj.optString("mimeType")
                     val height = obj.optInt("height", 0)
-                    val label = obj.optString("qualityLabel").replace(Regex("""\D"""), "").toIntOrNull() ?: 0
+                    val label = obj.optString("qualityLabel")
+                        .replace(Regex("""\D"""), "")
+                        .toIntOrNull() ?: 0
                     val quality = when {
                         height > 0 -> height
                         label > 0 -> label
@@ -84,6 +87,7 @@ object GoyabuExtractor {
         for (match in pbRegex.findAll(text)) {
             val cleanUrl = unescapeText(match.value)
                 .trimEnd(',', ']', '}', '"', '\'')
+            if (cleanUrl.contains("sabr=1")) continue
             val quality = when {
                 cleanUrl.contains("itag=37") -> 1080
                 cleanUrl.contains("itag=22") -> 720
@@ -118,6 +122,12 @@ object GoyabuExtractor {
         val trimmed = playerUrlOrJson.trim()
         if (trimmed.isBlank()) return false
 
+        val playbackHeaders = mapOf(
+            "User-Agent" to DEFAULT_UA,
+            "Referer" to "https://blogger.com",
+            "Origin" to "https://blogger.com"
+        )
+
         var emittedAny = false
 
         if (trimmed.startsWith("{")) {
@@ -137,6 +147,10 @@ object GoyabuExtractor {
                     ) {
                         this.referer = episodeUrl
                         this.quality = qualityFromHeight(size)
+                        this.headers = mapOf(
+                            "User-Agent" to DEFAULT_UA,
+                            "Referer" to episodeUrl
+                        )
                     }
                 )
                 emittedAny = true
@@ -144,7 +158,7 @@ object GoyabuExtractor {
             return emittedAny
         }
 
-        if (trimmed.contains("blogger.com/video.g", ignoreCase = true)) {
+        if (trimmed.contains("https://blogger.com", ignoreCase = true)) {
             val bloggerHtml = try {
                 app.get(
                     url = trimmed,
@@ -175,8 +189,9 @@ object GoyabuExtractor {
                             url = streamUrl,
                             type = linkType
                         ) {
-                            this.referer = "https://www.blogger.com/"
+                            this.referer = "https://blogger.com"
                             this.quality = qualityFromHeight(q)
+                            this.headers = playbackHeaders
                         }
                     )
                     emittedAny = true
@@ -199,6 +214,10 @@ object GoyabuExtractor {
             ) {
                 this.referer = episodeUrl
                 this.quality = Qualities.P720.value
+                this.headers = mapOf(
+                    "User-Agent" to DEFAULT_UA,
+                    "Referer" to episodeUrl
+                )
             }
         )
         return true
