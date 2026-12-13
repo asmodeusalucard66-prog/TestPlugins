@@ -9,7 +9,7 @@ import org.jsoup.nodes.Element
 import java.net.URI
 import java.net.URLEncoder
 
-class Goyabu(override var mainUrl: String = &quot;https://goyabu.io&quot;) : MainAPI() {
+class Goyabu(override var mainUrl: String = "https://goyabu.io") : MainAPI() {
     override var name = &quot;Goyabu&quot;
     override var lang = &quot;pt-br&quot;
     override val hasMainPage = true
