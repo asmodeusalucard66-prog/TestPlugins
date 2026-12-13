@@ -169,7 +169,10 @@ object GoyabuExtractor {
         val episodeHtml = try {
             app.get(
                 url = episodeUrl,
-                headers = mapOf("Referer" to "https://goyabu.io/"),
+                headers = mapOf(
+                    "User-Agent" to MOBILE_UA,
+                    "Referer" to "https://goyabu.io/"
+                ),
                 interceptor = cfKiller
             ).text
         } catch (_: Exception) {
@@ -178,8 +181,8 @@ object GoyabuExtractor {
 
         val bloggerHeaders = mapOf(
             "User-Agent" to MOBILE_UA,
-            "Referer" to "https://www.blogger.com/",
-            "Origin" to "https://www.blogger.com",
+            "Referer" to "https://youtube.googleapis.com/",
+            "Origin" to "https://youtube.googleapis.com",
             "Range" to "bytes=0-"
         )
 
@@ -220,7 +223,7 @@ object GoyabuExtractor {
                             type = ExtractorLinkType.VIDEO
                         ) {
                             this.quality = stream.quality
-                            this.referer = "https://www.blogger.com/"
+                            this.referer = "https://youtube.googleapis.com/"
                             this.headers = bloggerHeaders
                         }
                     )
@@ -234,6 +237,7 @@ object GoyabuExtractor {
                     app.post(
                         url = "https://goyabu.io/wp-admin/admin-ajax.php",
                         headers = mapOf(
+                            "User-Agent" to MOBILE_UA,
                             "Referer" to episodeUrl,
                             "X-Requested-With" to "XMLHttpRequest"
                         ),
@@ -258,7 +262,7 @@ object GoyabuExtractor {
                                 type = ExtractorLinkType.VIDEO
                             ) {
                                 this.quality = stream.quality
-                                this.referer = "https://www.blogger.com/"
+                                this.referer = "https://youtube.googleapis.com/"
                                 this.headers = bloggerHeaders
                             }
                         )
@@ -314,7 +318,7 @@ object GoyabuExtractor {
                                 type = ExtractorLinkType.VIDEO
                             ) {
                                 this.quality = stream.quality
-                                this.referer = "https://www.blogger.com/"
+                                this.referer = "https://youtube.googleapis.com/"
                                 this.headers = bloggerHeaders
                             }
                         )
