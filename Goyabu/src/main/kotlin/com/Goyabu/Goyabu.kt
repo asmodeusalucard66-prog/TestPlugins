@@ -1,399 +1,275 @@
 package com.Goyabu
 
-import android.util.Base64
-import com.lagradost.cloudstream3.*
-import com.lagradost.cloudstream3.network.CloudflareKiller
+import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.utils.ExtractorLink
-import org.jsoup.nodes.Document
-import org.jsoup.nodes.Element
-import java.net.URLEncoder
+import com.lagradost.cloudstream3.utils.ExtractorLinkType
+import com.lagradost.cloudstream3.utils.Qualities
+import com.lagradost.cloudstream3.utils.newExtractorLink
+import org.json.JSONArray
+import org.json.JSONObject
 
-class Goyabu(override var mainUrl: String = &quot;https://goyabu.io&quot;) : MainAPI() {
-    override var name = &quot;Goyabu&quot;
-    override var lang = &quot;pt-br&quot;
-    override val hasMainPage = true
-    override val hasQuickSearch = true
-    override val hasDownloadSupport = true
-    override val supportedTypes = setOf(TvType.Anime, TvType.AnimeMovie)
+object GoyabuExtractor {
 
-    private val cfKiller = CloudflareKiller()
+    private const val DEFAULT_UA =
+        "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
-    private fun headersFor(referer: String = &quot;$mainUrl/&quot;): Map&lt;String, String&gt; = mapOf(
-        &quot;Referer&quot; to referer
+    private const val BLOGGER_HOST = "https://www.blogger.com"
+
+    private val itagQualityMap = mapOf(
+        18 to 360,
+        59 to 480,
+        35 to 480,
+        22 to 720,
+        37 to 1080,
+        38 to 2160
     )
 
-    override val mainPage = mainPageOf(
-        &quot;$mainUrl/genero/dublado/page/&quot; to &quot;Animes Dublados&quot;,
-        &quot;$mainUrl/genero/legendado/page/&quot; to &quot;Animes Legendados&quot;,
-        &quot;$mainUrl/lancamentos/page/&quot; to &quot;Lançamentos&quot;
-    )
-
-    private fun isValidAnimeUrl(href: String): Boolean {
-        val clean = href.substringBefore(&quot;?&quot;).substringBefore(&quot;#&quot;).trimEnd(&#x27;/&#x27;)
-        return clean.contains(&quot;/anime/&quot;) &amp;&amp; !clean.endsWith(&quot;/anime&quot;)
+    private fun unescapeText(raw: String): String {
+        return raw
+            .replace("\\u003d", "=")
+            .replace("\\u0026", "&")
+            .replace("\\/", "/")
+            .replace("\\&", "&")
+            .replace("&amp;", "&")
+            .replace("\\\\", "")
     }
 
-    private fun extractPoster(root: Element): String? {
-        root.selectFirst(&quot;.coverImg&quot;)?.attr(&quot;style&quot;)?.let { style -&gt;
-            Regex(&quot;&quot;&quot;url\([&#x27;&quot;]?([^&#x27;&quot;()]+)[&#x27;&quot;]?\)&quot;&quot;&quot;)
-                .find(style)?.groupValues?.getOrNull(1)
-                ?.takeIf { it.isNotBlank() &amp;&amp; !it.startsWith(&quot;data:&quot;) }
-                ?.let { return fixUrl(it) }
-        }
-        root.selectFirst(&quot;[data-thumb]&quot;)?.attr(&quot;data-thumb&quot;)
-            ?.takeIf { it.isNotBlank() &amp;&amp; !it.startsWith(&quot;data:&quot;) }
-            ?.let { return fixUrl(it) }
-
-        val imgEl = root.selectFirst(&quot;img.cover, .streamer-poster img, img&quot;)
-        val chosen = listOf(
-            imgEl?.attr(&quot;data-src&quot;).orEmpty(),
-            imgEl?.attr(&quot;data-lazy-src&quot;).orEmpty(),
-            imgEl?.attr(&quot;src&quot;).orEmpty()
-        ).firstOrNull { it.isNotBlank() &amp;&amp; !it.startsWith(&quot;data:&quot;) }.orEmpty()
-
-        return if (chosen.isNotBlank()) fixUrl(chosen) else null
+    private fun qualityFromHeight(height: Int): Int = when {
+        height >= 1080 -> Qualities.P1080.value
+        height >= 720 -> Qualities.P720.value
+        height >= 480 -> Qualities.P480.value
+        height >= 360 -> Qualities.P360.value
+        height >= 240 -> Qualities.P240.value
+        else -> Qualities.Unknown.value
     }
 
-    private fun parseSearchCard(el: Element): SearchResponse? {
-        val linkEl = if (el.tagName() == &quot;a&quot; &amp;&amp; isValidAnimeUrl(el.attr(&quot;href&quot;))) {
-            el
-        } else {
-            el.select(&quot;a[href*=&#x27;/anime/&#x27;]&quot;).firstOrNull { isValidAnimeUrl(it.attr(&quot;href&quot;)) }
-                ?: el.selectFirst(&quot;a[href]&quot;) ?: return null
-        }
-
-        val rawHref = linkEl.attr(&quot;href&quot;)
-        if (rawHref.isBlank()) return null
-        val href = fixUrl(rawHref)
-        if (!isValidAnimeUrl(href)) return null
-
-        val container = if (el.tagName() == &quot;a&quot;) el.parent() ?: el else el
-        val rawTitle = container.selectFirst(&quot;h2, h3, h4, .title, .hidden-text, .headTitle, .entry-title&quot;)?.text()
-            ?.ifBlank { null }
-            ?: linkEl.attr(&quot;title&quot;).ifBlank { null }
-            ?: linkEl.selectFirst(&quot;img&quot;)?.attr(&quot;alt&quot;)?.ifBlank { null }
-            ?: linkEl.text()
-
-        val title = rawTitle.trim()
-        if (title.isBlank()) return null
-
-        val poster = extractPoster(container) ?: extractPoster(linkEl)
-        val isDub = container.selectFirst(&quot;.audio-box.dublado, .dublado&quot;) != null ||
-            container.text().contains(&quot;Dublado&quot;, ignoreCase = true) ||
-            title.contains(&quot;Dublado&quot;, ignoreCase = true)
-
-        return newAnimeSearchResponse(title, href, TvType.Anime) {
-            if (poster != null) this.posterUrl = poster
-            addDubStatus(dubExist = isDub, subExist = !isDub)
-        }
-    }
-
-    private fun collectCards(doc: Document): List&lt;SearchResponse&gt; {
-        val primary = doc.select(&quot;article, .boxAN, .anime-card, .item, .post, .box_anime, .anime-item&quot;)
-            .mapNotNull { el -&gt; parseSearchCard(el) }
-            .distinctBy { it.url }
-        if (primary.isNotEmpty()) return primary
-
-        return doc.select(&quot;a[href*=&#x27;/anime/&#x27;]&quot;)
-            .filter { isValidAnimeUrl(it.attr(&quot;href&quot;)) }
-            .mapNotNull { a -&gt; parseSearchCard(a) }
-            .distinctBy { it.url }
-    }
-
-    override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
-        val url = if (page &lt;= 1) request.data.removeSuffix(&quot;page/&quot;) else &quot;${request.data}$page/&quot;
-        val doc = app.get(
-            url = url,
-            headers = headersFor(&quot;$mainUrl/&quot;),
-            interceptor = cfKiller
-        ).document
-        return newHomePageResponse(request.name, collectCards(doc))
-    }
-
-    override suspend fun search(query: String): List&lt;SearchResponse&gt; {
-        val clean = query.trim()
-        if (clean.isBlank()) return emptyList()
-        val encoded = URLEncoder.encode(clean, &quot;UTF-8&quot;)
-        val doc = app.get(
-            url = &quot;$mainUrl/?s=$encoded&quot;,
-            headers = headersFor(&quot;$mainUrl/&quot;),
-            interceptor = cfKiller
-        ).document
-        return collectCards(doc)
-    }
-
-    private fun extractArrayContent(scriptContent: String, arrayName: String): String {
-        val match = Regex(&quot;&quot;&quot;\b$arrayName\s*=\s*\[&quot;&quot;&quot;).find(scriptContent) ?: return &quot;&quot;
-        val contentStart = match.range.last + 1
-        var depth = 1
-        var inString = false
-        var escapeNext = false
-        var i = contentStart
-        while (i &lt; scriptContent.length) {
-            val c = scriptContent[i]
-            when {
-                escapeNext -&gt; escapeNext = false
-                c == &#x27;\\&#x27; -&gt; escapeNext = true
-                c == &#x27;&quot;&#x27; -&gt; inString = !inString
-                !inString &amp;&amp; c == &#x27;[&#x27; -&gt; depth++
-                !inString &amp;&amp; c == &#x27;]&#x27; -&gt; {
-                    depth--
-                    if (depth == 0) return scriptContent.substring(contentStart, i)
-                }
+    private fun parseAjaxPlayJson(jsonText: String): List<Pair<String, Int>> {
+        return try {
+            val root = JSONObject(jsonText)
+            if (!root.optBoolean("success", false)) return emptyList()
+            val data = root.optJSONObject("data") ?: return emptyList()
+            val playArray = data.optJSONArray("play") ?: return emptyList()
+            val result = mutableListOf<Pair<String, Int>>()
+            for (i in 0 until playArray.length()) {
+                val item = playArray.optJSONObject(i) ?: continue
+                val src = item.optString("src").trim()
+                if (src.isBlank()) continue
+                val size = item.optString("size")
+                    .ifBlank { item.optInt("size", 720).toString() }
+                    .replace(Regex("""\D"""), "")
+                    .toIntOrNull() ?: 720
+                result.add(src to size)
             }
-            i++
+            result
+        } catch (_: Exception) {
+            emptyList()
         }
-        return &quot;&quot;
     }
 
-    private fun extractJsonObjects(jsonArray: String): List&lt;String&gt; {
-        val objects = mutableListOf&lt;String&gt;()
-        var depth = 0
-        var current = StringBuilder()
-        var inString = false
-        var escapeNext = false
-        for (c in jsonArray) {
-            when {
-                escapeNext -&gt; {
-                    current.append(c)
-                    escapeNext = false
+    private fun parseStreamsFromPayload(rawPayload: String): List<Pair<String, Int>> {
+        val text = unescapeText(rawPayload)
+        val found = linkedMapOf<String, Int>()
+
+        val formatsMatch = Regex(""""formats"\s*:\s*(\[[\s\S]*?\])""").find(text)
+        if (formatsMatch != null) {
+            try {
+                val arr = JSONArray(formatsMatch.groupValues[1])
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val url = unescapeText(obj.optString("url").trim())
+                    if (!url.contains("googlevideo.com") || url.contains("sabr=1")) continue
+                    val height = obj.optInt("height", 0)
+                    val label = obj.optString("qualityLabel").replace(Regex("""\D"""), "").toIntOrNull() ?: 0
+                    val quality = when {
+                        height > 0 -> height
+                        label > 0 -> label
+                        else -> 360
+                    }
+                    found[url] = quality
                 }
-                c == &#x27;\\&#x27; -&gt; {
-                    current.append(c)
-                    escapeNext = true
-                }
-                c == &#x27;&quot;&#x27; -&gt; {
-                    current.append(c)
-                    inString = !inString
-                }
-                !inString &amp;&amp; c == &#x27;{&#x27; -&gt; {
-                    if (depth == 0) current = StringBuilder(&quot;{&quot;) else current.append(c)
-                    depth++
-                }
-                !inString &amp;&amp; c == &#x27;}&#x27; -&gt; {
-                    depth--
-                    current.append(c)
-                    if (depth == 0) objects.add(current.toString())
-                }
-                else -&gt; if (depth &gt; 0) current.append(c)
+            } catch (_: Exception) {
             }
         }
-        return objects
-    }
 
-    private fun extractJsonValue(json: String, vararg keys: String): String? {
-        for (key in keys) {
-            Regex(&quot;&quot;&quot;&quot;$key&quot;\s*:\s*&quot;([^&quot;]*)&quot;&quot;&quot;&quot;)
-                .find(json)?.groupValues?.getOrNull(1)?.let { return it }
-            Regex(&quot;&quot;&quot;&quot;$key&quot;\s*:\s*(\d+)&quot;&quot;&quot;)
-                .find(json)?.groupValues?.getOrNull(1)?.let { return it }
+        val pbRegex = Regex("""https?://[A-Za-z0-9.\-]*googlevideo\.com/videoplayback[^\s"&#x27;<>\\]+""")
+        for (match in pbRegex.findAll(text)) {
+            val cleanUrl = unescapeText(match.value).trimEnd(&#x27;,&#x27;, &#x27;]&#x27;, &#x27;}&#x27;, &#x27;"&#x27;, &#x27;\&#x27;&#x27;)
+            if (cleanUrl.contains("sabr=1")) continue
+            val itag = Regex("""[?&]itag=(\d+)""").find(cleanUrl)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            val quality = itagQualityMap[itag] ?: 720
+            if (!found.containsKey(cleanUrl)) {
+                found[cleanUrl] = quality
+            }
         }
-        return null
+
+        return found.entries
+            .sortedWith(
+                compareByDescending<Map.Entry<String, Int>> {
+                    it.key.contains("mime=video/mp4", ignoreCase = true) ||
+                        it.key.contains("mime%3Dvideo%2Fmp4", ignoreCase = true)
+                }.thenByDescending { it.value }
+            )
+            .map { it.key to it.value }
     }
 
-    private fun extractEpisodesFromAllEpisodes(doc: Document): List&lt;Episode&gt; {
-        val episodes = mutableListOf&lt;Episode&gt;()
-        for (script in doc.select(&quot;script&quot;)) {
-            val content = script.html()
-            if (!content.contains(&quot;allEpisodes&quot;)) continue
-            val arrayContent = extractArrayContent(content, &quot;allEpisodes&quot;)
-            if (arrayContent.isBlank()) continue
-            extractJsonObjects(arrayContent).forEachIndexed { idx, obj -&gt;
-                val epNum = extractJsonValue(obj, &quot;episodio&quot;, &quot;episode&quot;, &quot;number&quot;)
-                    ?.toIntOrNull() ?: (idx + 1)
-                val rawId = extractJsonValue(obj, &quot;id&quot;, &quot;url&quot;, &quot;link&quot;).orEmpty()
-                val epUrl = when {
-                    rawId.matches(Regex(&quot;&quot;&quot;^\d+$&quot;&quot;&quot;)) -&gt; &quot;$mainUrl/$rawId&quot;
-                    rawId.startsWith(&quot;http&quot;) -&gt; rawId
-                    rawId.startsWith(&quot;/&quot;) -&gt; &quot;$mainUrl$rawId&quot;
-                    rawId.isNotBlank() -&gt; fixUrl(rawId)
-                    else -&gt; return@forEachIndexed
+    private suspend fun extractFromBloggerToken(
+        bloggerPlayerUrl: String,
+        episodeUrl: String,
+        sourceName: String,
+        labelPrefix: String,
+        callback: (ExtractorLink) -> Unit
+    ): Boolean {
+        val token = Regex("""[?&]token=([A-Za-z0-9_\-\.]+)""")
+            .find(bloggerPlayerUrl)?.groupValues?.getOrNull(1)
+            ?: return false
+
+        val videoPageUrl = "$BLOGGER_HOST/video.g?token=$token"
+        val bloggerHtml = try {
+            app.get(
+                url = videoPageUrl,
+                headers = mapOf(
+                    "Referer" to episodeUrl,
+                    "User-Agent" to DEFAULT_UA
+                )
+            ).text
+        } catch (_: Exception) {
+            ""
+        }
+
+        var streams = parseStreamsFromPayload(bloggerHtml)
+
+        if (streams.isEmpty()) {
+            val fSid = Regex(""""FdrFJe":"([^"]+)"""").find(bloggerHtml)?.groupValues?.getOrNull(1)
+                ?: "5934790836545119382"
+            val bl = Regex(""""cfb2h":"([^"]+)"""").find(bloggerHtml)?.groupValues?.getOrNull(1)
+                ?: "boq_bloggeruiserver_20261209.04_p0"
+
+            val reqId = (10000..99999).random()
+            val batchPath = "/_/BloggerVideoPlayerUi/data/batchexecute"
+            val apiUrl = "$BLOGGER_HOST$batchPath?rpcids=WcwnYd&source-path=%2Fvideo.g&f.sid=$fSid&bl=$bl&hl=pt-BR&_reqid=$reqId&rt=c"
+
+            val batchResponse = try {
+                app.post(
+                    url = apiUrl,
+                    headers = mapOf(
+                        "Content-Type" to "application/x-www-form-urlencoded;charset=UTF-8",
+                        "Origin" to BLOGGER_HOST,
+                        "Referer" to "$BLOGGER_HOST/",
+                        "User-Agent" to DEFAULT_UA,
+                        "X-Same-Domain" to "1"
+                    ),
+                    data = mapOf(
+                        "f.req" to """[[["WcwnYd","[\"$token\",\"\",0]",null,"generic"]]]"""
+                    )
+                ).text
+            } catch (_: Exception) {
+                ""
+            }
+
+            if (batchResponse.isNotBlank()) {
+                streams = parseStreamsFromPayload(batchResponse)
+            }
+        }
+
+        if (streams.isEmpty()) return false
+
+        val playbackHeaders = mapOf(
+            "User-Agent" to DEFAULT_UA,
+            "Referer" to "$BLOGGER_HOST/",
+            "Origin" to BLOGGER_HOST
+        )
+
+        var emittedAny = false
+        for ((streamUrl, q) in streams.take(4)) {
+            val qLabel = if (q > 0) " ${q}p" else ""
+            callback(
+                newExtractorLink(
+                    source = sourceName,
+                    name = "$labelPrefix$qLabel",
+                    url = streamUrl,
+                    type = ExtractorLinkType.VIDEO
+                ) {
+                    this.referer = "$BLOGGER_HOST/"
+                    this.quality = qualityFromHeight(q)
+                    this.headers = playbackHeaders
                 }
-                val epTitle = extractJsonValue(obj, &quot;episode_name&quot;, &quot;title&quot;, &quot;name&quot;)
-                    ?.takeIf { it.isNotBlank() } ?: &quot;Episódio $epNum&quot;
-                episodes.add(
-                    newEpisode(epUrl) {
-                        this.name = epTitle
-                        this.episode = epNum
-                        this.season = 1
+            )
+            emittedAny = true
+        }
+
+        return emittedAny
+    }
+
+    suspend fun extractFromPlayer(
+        playerUrlOrJson: String,
+        episodeUrl: String,
+        sourceName: String = "Goyabu",
+        labelPrefix: String = "Goyabu",
+        callback: (ExtractorLink) -> Unit
+    ): Boolean {
+        val trimmed = playerUrlOrJson.trim()
+        if (trimmed.isBlank()) return false
+
+        if (trimmed.startsWith("{")) {
+            val streams = parseAjaxPlayJson(trimmed).sortedByDescending { it.second }
+            var emittedAny = false
+            for ((videoUrl, size) in streams) {
+                val linkType = if (videoUrl.contains(".m3u8", ignoreCase = true)) {
+                    ExtractorLinkType.M3U8
+                } else {
+                    ExtractorLinkType.VIDEO
+                }
+                callback(
+                    newExtractorLink(
+                        source = sourceName,
+                        name = "$labelPrefix HD ${size}p",
+                        url = videoUrl,
+                        type = linkType
+                    ) {
+                        this.referer = episodeUrl
+                        this.quality = qualityFromHeight(size)
+                        this.headers = mapOf(
+                            "User-Agent" to DEFAULT_UA,
+                            "Referer" to episodeUrl
+                        )
                     }
                 )
+                emittedAny = true
             }
-            if (episodes.isNotEmpty()) return episodes
-        }
-        return episodes
-    }
-
-    private fun extractEpisodesFromDom(root: Element, pageUrl: String): List&lt;Episode&gt; {
-        val scoped = root.select(&quot;.boxEP a[href], #episodios-player a[href], .episodes-list a[href], .episodios a[href]&quot;)
-        val anchors = if (scoped.isNotEmpty()) scoped else root.select(&quot;a[href]&quot;)
-        return anchors.mapIndexedNotNull { index, a -&gt;
-            val rawEpUrl = a.attr(&quot;href&quot;)
-            if (rawEpUrl.isBlank()) return@mapIndexedNotNull null
-            val epUrl = fixUrl(rawEpUrl)
-            if (epUrl.isBlank() || epUrl == pageUrl || epUrl.contains(&quot;/anime/&quot;)) {
-                return@mapIndexedNotNull null
-            }
-            val isEpLink = Regex(&quot;&quot;&quot;/\d+/?$&quot;&quot;&quot;).containsMatchIn(epUrl) || epUrl.contains(&quot;/episodio&quot;, ignoreCase = true)
-            if (!isEpLink) return@mapIndexedNotNull null
-            val epNum = a.selectFirst(&quot;.ep-num&quot;)?.text()?.trim()?.toIntOrNull()
-                ?: Regex(&quot;&quot;&quot;Epis[oó]dio\s*(\d+)&quot;&quot;&quot;, RegexOption.IGNORE_CASE)
-                    .find(a.text())?.groupValues?.getOrNull(1)?.toIntOrNull()
-                ?: Regex(&quot;&quot;&quot;(\d+)&quot;&quot;&quot;).find(a.text())?.groupValues?.getOrNull(1)?.toIntOrNull()
-                ?: (index + 1)
-            newEpisode(epUrl) {
-                this.name = &quot;Episódio $epNum&quot;
-                this.episode = epNum
-                this.season = 1
-            }
-        }
-    }
-
-    private fun extractAnimeId(doc: Document): String? {
-        val htmlText = doc.html()
-        return Regex(&quot;&quot;&quot;animePostId\s*=\s*(\d+)&quot;&quot;&quot;).find(htmlText)?.groupValues?.getOrNull(1)
-            ?: Regex(&quot;&quot;&quot;anime_id[&quot;&#x27;]?\s*[:=]\s*[&quot;&#x27;]?(\d+)&quot;&quot;&quot;).find(htmlText)?.groupValues?.getOrNull(1)
-            ?: Regex(&quot;&quot;&quot;[?&amp;]p=(\d+)&quot;&quot;&quot;).find(
-                doc.selectFirst(&quot;link[rel=&#x27;shortlink&#x27;]&quot;)?.attr(&quot;href&quot;).orEmpty()
-            )?.groupValues?.getOrNull(1)
-    }
-
-    override suspend fun load(url: String): LoadResponse {
-        val fixedUrl = fixUrl(url)
-        val doc = app.get(
-            url = fixedUrl,
-            headers = headersFor(&quot;$mainUrl/&quot;),
-            interceptor = cfKiller
-        ).document
-
-        val rawTitle = doc.selectFirst(&quot;h1.text-hidden, h1, .headTitle, .title-post&quot;)?.text().orEmpty()
-        val title = rawTitle.trim().ifBlank { &quot;Anime&quot; }
-        val ogImg = doc.selectFirst(&quot;meta[property=&#x27;og:image&#x27;]&quot;)?.attr(&quot;content&quot;).orEmpty()
-        val poster = ogImg.takeIf { it.isNotBlank() }?.let { fixUrl(it) } ?: extractPoster(doc)
-
-        val rawPlot = doc.selectFirst(&quot;.streamer-sinopse .sinopse-full, .streamer-sinopse .sinopse-short&quot;)
-            ?.text()?.ifBlank { null }
-            ?: doc.selectFirst(&quot;meta[name=&#x27;description&#x27;]&quot;)?.attr(&quot;content&quot;)
-            ?: doc.selectFirst(&quot;.streamer-sinopse, .sinopse, .wp-content p&quot;)?.text()
-        val plot = rawPlot?.trim()
-
-        val tags = doc.select(&quot;.streamer-categories a, a[href*=&#x27;/generos/&#x27;], a[href*=&#x27;/genero/&#x27;]&quot;)
-            .map { it.text().trim() }
-            .filter { it.isNotBlank() }
-            .distinct()
-
-        val episodes = mutableListOf&lt;Episode&gt;()
-        episodes.addAll(extractEpisodesFromAllEpisodes(doc))
-
-        if (episodes.isEmpty()) {
-            val animeId = extractAnimeId(doc)
-            if (!animeId.isNullOrBlank()) {
-                val ajaxDoc = try {
-                    app.get(
-                        url = &quot;$mainUrl/wp-admin/admin-ajax.php?action=get_anime_episodes&amp;anime_id=$animeId&quot;,
-                        headers = headersFor(fixedUrl),
-                        interceptor = cfKiller
-                    ).document
-                } catch (_: Exception) {
-                    null
-                }
-                if (ajaxDoc != null) {
-                    episodes.addAll(extractEpisodesFromDom(ajaxDoc, fixedUrl))
-                }
-            }
+            return emittedAny
         }
 
-        if (episodes.isEmpty()) {
-            episodes.addAll(extractEpisodesFromDom(doc, fixedUrl))
-        }
-
-        val finalEpisodes = episodes
-            .distinctBy { it.data }
-            .sortedBy { it.episode }
-
-        val badgeText = doc.select(&quot;.audio-box, .dub, .audio, .tag, .badge, .info, h1&quot;).text()
-        val dubStatus = if (
-            title.contains(&quot;Dublado&quot;, ignoreCase = true) ||
-            badgeText.contains(&quot;Dublado&quot;, ignoreCase = true)
-        ) {
-            DubStatus.Dubbed
-        } else {
-            DubStatus.Subbed
-        }
-
-        return newAnimeLoadResponse(title, fixedUrl, TvType.Anime) {
-            if (poster != null) this.posterUrl = poster
-            this.plot = plot
-            if (tags.isNotEmpty()) this.tags = tags
-            addEpisodes(dubStatus, finalEpisodes)
-        }
-    }
-
-    private fun decryptBloggerUrl(encrypted: String): String? {
-        val clean = encrypted.trim()
-        if (clean.isBlank()) return null
-        return try {
-            val decoded = String(Base64.decode(clean, Base64.DEFAULT), Charsets.UTF_8)
-            decoded.reversed().takeIf { it.startsWith(&quot;http&quot;) }
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    private suspend fun resolvePlayerUrl(episodeUrl: String): String? {
-        val response = try {
-            app.get(
-                url = episodeUrl,
-                headers = headersFor(&quot;$mainUrl/&quot;),
-                interceptor = cfKiller
+        if (trimmed.contains("blogger.com/video.g", ignoreCase = true)) {
+            return extractFromBloggerToken(
+                bloggerPlayerUrl = trimmed,
+                episodeUrl = episodeUrl,
+                sourceName = sourceName,
+                labelPrefix = labelPrefix,
+                callback = callback
             )
-        } catch (_: Exception) {
-            return null
         }
 
-        val pageHtml = response.text
-        val doc = response.document
-        val bloggerHost = &quot;https://www.blogger.com&quot;
-        val bloggerPath = &quot;/video.g?token=&quot;
-
-        Regex(&quot;&quot;&quot;https?://(?:www\.)?blogger\.com/video\.g\?token=[A-Za-z0-9_\-\.]+&quot;&quot;&quot;)
-            .find(pageHtml)?.value?.let { return it.replace(&quot;&amp;amp;&quot;, &quot;&amp;&quot;) }
-
-        val tokenMatch = Regex(&quot;&quot;&quot;blogger_token[&quot;&#x27;]?\s*[:=]\s*[&quot;&#x27;]([A-Za-z0-9_\-\.]+)[&quot;&#x27;]&quot;&quot;&quot;)
-            .find(pageHtml)?.groupValues?.getOrNull(1)
-        if (!tokenMatch.isNullOrBlank()) {
-            return &quot;$bloggerHost$bloggerPath$tokenMatch&quot;
+        val linkType = if (trimmed.contains(".m3u8", ignoreCase = true)) {
+            ExtractorLinkType.M3U8
+        } else {
+            ExtractorLinkType.VIDEO
         }
 
-        val encrypted = doc.selectFirst(&quot;[data-blogger-url-encrypted]&quot;)
-            ?.attr(&quot;data-blogger-url-encrypted&quot;)
-            .orEmpty()
-        decryptBloggerUrl(encrypted)?.let { return it }
-
-        return doc.select(&quot;iframe[src]&quot;)
-            .map { it.attr(&quot;abs:src&quot;).ifBlank { it.attr(&quot;src&quot;) } }
-            .firstOrNull {
-                it.isNotBlank() &amp;&amp;
-                    !it.contains(&quot;google&quot;) &amp;&amp;
-                    !it.contains(&quot;facebook&quot;) &amp;&amp;
-                    !it.contains(&quot;crwdcntrl&quot;)
+        callback(
+            newExtractorLink(
+                source = sourceName,
+                name = "$labelPrefix HD",
+                url = trimmed,
+                type = linkType
+            ) {
+                this.referer = episodeUrl
+                this.quality = Qualities.P720.value
+                this.headers = mapOf(
+                    "User-Agent" to DEFAULT_UA,
+                    "Referer" to episodeUrl
+                )
             }
-    }
-
-    override suspend fun loadLinks(
-        data: String,
-        isCasting: Boolean,
-        subtitleCallback: (SubtitleFile) -&gt; Unit,
-        callback: (ExtractorLink) -&gt; Unit
-    ): Boolean {
-        val episodeUrl = fixUrl(data)
-        val playerPayload = resolvePlayerUrl(episodeUrl) ?: return false
-        return GoyabuExtractor.extractFromPlayer(
-            playerUrlOrJson = playerPayload,
-            episodeUrl = episodeUrl,
-            sourceName = name,
-            labelPrefix = name,
-            callback = callback
         )
+        return true
     }
 }
