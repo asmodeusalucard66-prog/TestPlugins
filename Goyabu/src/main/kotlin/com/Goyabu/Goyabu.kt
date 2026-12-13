@@ -7,9 +7,9 @@ import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.net.URLEncoder
 
-class Goyabu(override var mainUrl: String = &quot;https://goyabu.io&quot;) : MainAPI() {
-    override var name = &quot;Goyabu&quot;
-    override var lang = &quot;pt-br&quot;
+class Goyabu(override var mainUrl: String = "https://goyabu.io") : MainAPI() {
+    override var name = "Goyabu"
+    override var lang = "pt-br"
     override val hasMainPage = true
     override val hasQuickSearch = true
     override val hasDownloadSupport = true
@@ -17,71 +17,71 @@ class Goyabu(override var mainUrl: String = &quot;https://goyabu.io&quot;) : Mai
 
     private val cfKiller = CloudflareKiller()
 
-    private fun headersFor(referer: String = &quot;$mainUrl/&quot;): Map&lt;String, String&gt; = mapOf(
-        &quot;Referer&quot; to referer
+    private fun headersFor(referer: String = "$mainUrl/"): Map<String, String> = mapOf(
+        "Referer" to referer
     )
 
     override val mainPage = mainPageOf(
-        &quot;$mainUrl/genero/dublado/page/&quot; to &quot;Animes Dublados&quot;,
-        &quot;$mainUrl/genero/legendado/page/&quot; to &quot;Animes Legendados&quot;,
-        &quot;$mainUrl/lancamentos/page/&quot; to &quot;Lançamentos&quot;
+        "$mainUrl/genero/dublado/page/" to "Animes Dublados",
+        "$mainUrl/genero/legendado/page/" to "Animes Legendados",
+        "$mainUrl/lancamentos/page/" to "Lançamentos"
     )
 
     private fun isValidAnimeUrl(href: String): Boolean {
-        val clean = href.substringBefore(&quot;?&quot;).substringBefore(&quot;#&quot;).trimEnd(&#x27;/&#x27;)
-        return clean.contains(&quot;/anime/&quot;) &amp;&amp; !clean.endsWith(&quot;/anime&quot;)
+        val clean = href.substringBefore("?").substringBefore("#").trimEnd('/')
+        return clean.contains("/anime/") && !clean.endsWith("/anime")
     }
 
     private fun extractPoster(root: Element): String? {
-        root.selectFirst(&quot;.coverImg&quot;)?.attr(&quot;style&quot;)?.let { style -&gt;
-            Regex(&quot;&quot;&quot;url\([&#x27;&quot;]?([^&#x27;&quot;()]+)[&#x27;&quot;]?\)&quot;&quot;&quot;)
+        root.selectFirst(".coverImg")?.attr("style")?.let { style ->
+            Regex("""url\(['"]?([^'"()]+)['"]?\)""")
                 .find(style)?.groupValues?.getOrNull(1)
-                ?.takeIf { it.isNotBlank() &amp;&amp; !it.startsWith(&quot;data:&quot;) }
+                ?.takeIf { it.isNotBlank() && !it.startsWith("data:") }
                 ?.let { return fixUrl(it) }
         }
 
-        root.selectFirst(&quot;[data-thumb]&quot;)?.attr(&quot;data-thumb&quot;)
-            ?.takeIf { it.isNotBlank() &amp;&amp; !it.startsWith(&quot;data:&quot;) }
+        root.selectFirst("[data-thumb]")?.attr("data-thumb")
+            ?.takeIf { it.isNotBlank() && !it.startsWith("data:") }
             ?.let { return fixUrl(it) }
 
-        val imgEl = root.selectFirst(&quot;img.cover, .streamer-poster img, img&quot;)
+        val imgEl = root.selectFirst("img.cover, .streamer-poster img, img")
         val chosen = listOf(
-            imgEl?.attr(&quot;data-src&quot;).orEmpty(),
-            imgEl?.attr(&quot;data-lazy-src&quot;).orEmpty(),
-            imgEl?.attr(&quot;src&quot;).orEmpty()
-        ).firstOrNull { it.isNotBlank() &amp;&amp; !it.startsWith(&quot;data:&quot;) }.orEmpty()
+            imgEl?.attr("data-src").orEmpty(),
+            imgEl?.attr("data-lazy-src").orEmpty(),
+            imgEl?.attr("src").orEmpty()
+        ).firstOrNull { it.isNotBlank() && !it.startsWith("data:") }.orEmpty()
 
         return if (chosen.isNotBlank()) fixUrl(chosen) else null
     }
 
     private fun parseSearchCard(el: Element): SearchResponse? {
-        val linkEl = if (el.tagName() == &quot;a&quot; &amp;&amp; isValidAnimeUrl(el.attr(&quot;href&quot;))) {
+        val linkEl = if (el.tagName() == "a" && isValidAnimeUrl(el.attr("href"))) {
             el
         } else {
-            el.select(&quot;a[href*=&#x27;/anime/&#x27;]&quot;).firstOrNull { isValidAnimeUrl(it.attr(&quot;href&quot;)) }
-                ?: el.selectFirst(&quot;a[href]&quot;)
+            el.select("a[href*='/anime/']").firstOrNull { isValidAnimeUrl(it.attr("href")) }
+                ?: el.selectFirst("a[href]")
                 ?: return null
         }
 
-        val rawHref = linkEl.attr(&quot;href&quot;)
+        val rawHref = linkEl.attr("href")
         if (rawHref.isBlank()) return null
 
         val href = fixUrl(rawHref)
         if (!isValidAnimeUrl(href)) return null
 
-        val container = if (el.tagName() == &quot;a&quot;) el.parent() ?: el else el
-        val rawTitle = container.selectFirst(&quot;h2, h3, h4, .title, .hidden-text, .headTitle, .entry-title&quot;)?.text()
+        val container = if (el.tagName() == "a") el.parent() ?: el else el
+        val rawTitle = container.selectFirst("h2, h3, h4, .title, .hidden-text, .headTitle, .entry-title")?.text()
             ?.ifBlank { null }
-            ?: linkEl.attr(&quot;title&quot;).ifBlank { null }
-            ?: linkEl.selectFirst(&quot;img&quot;)?.attr(&quot;alt&quot;)?.ifBlank { null }
+            ?: linkEl.attr("title").ifBlank { null }
+            ?: linkEl.selectFirst("img")?.attr("alt")?.ifBlank { null }
             ?: linkEl.text()
         val title = rawTitle.trim()
         if (title.isBlank()) return null
 
         val poster = extractPoster(container) ?: extractPoster(linkEl)
-        val isDub = container.selectFirst(&quot;.audio-box.dublado, .dublado&quot;) != null ||
-            container.text().contains(&quot;Dublado&quot;, ignoreCase = true) ||
-            title.contains(&quot;Dublado&quot;, ignoreCase = true)
+        val isDub = container.selectFirst(".audio-box.dublado, .dublado") != null ||
+            container.text().contains("Dublado", ignoreCase = true) ||
+            title.contains("Dublado", ignoreCase = true)
 
         return newAnimeSearchResponse(title, href, TvType.Anime) {
             if (poster != null) {
@@ -91,95 +91,95 @@ class Goyabu(override var mainUrl: String = &quot;https://goyabu.io&quot;) : Mai
         }
     }
 
-    private fun collectCards(doc: Document): List&lt;SearchResponse&gt; {
-        val primary = doc.select(&quot;article, .boxAN, .anime-card, .item, .post, .box_anime, .anime-item&quot;)
-            .mapNotNull { el -&gt; parseSearchCard(el) }
+    private fun collectCards(doc: Document): List<SearchResponse> {
+        val primary = doc.select("article, .boxAN, .anime-card, .item, .post, .box_anime, .anime-item")
+            .mapNotNull { el -> parseSearchCard(el) }
             .distinctBy { it.url }
 
         if (primary.isNotEmpty()) return primary
 
-        return doc.select(&quot;a[href*=&#x27;/anime/&#x27;]&quot;)
-            .filter { isValidAnimeUrl(it.attr(&quot;href&quot;)) }
-            .mapNotNull { a -&gt; parseSearchCard(a) }
+        return doc.select("a[href*='/anime/']")
+            .filter { isValidAnimeUrl(it.attr("href")) }
+            .mapNotNull { a -> parseSearchCard(a) }
             .distinctBy { it.url }
     }
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
-        val url = if (page &lt;= 1) request.data.removeSuffix(&quot;page/&quot;) else &quot;${request.data}$page/&quot;
+        val url = if (page <= 1) request.data.removeSuffix("page/") else "${request.data}$page/"
         val doc = app.get(
             url = url,
-            headers = headersFor(&quot;$mainUrl/&quot;),
+            headers = headersFor("$mainUrl/"),
             interceptor = cfKiller
         ).document
         return newHomePageResponse(request.name, collectCards(doc))
     }
 
-    override suspend fun search(query: String): List&lt;SearchResponse&gt; {
+    override suspend fun search(query: String): List<SearchResponse> {
         val clean = query.trim()
         if (clean.isBlank()) return emptyList()
-        val encoded = URLEncoder.encode(clean, &quot;UTF-8&quot;)
+        val encoded = URLEncoder.encode(clean, "UTF-8")
         val doc = app.get(
-            url = &quot;$mainUrl/?s=$encoded&quot;,
-            headers = headersFor(&quot;$mainUrl/&quot;),
+            url = "$mainUrl/?s=$encoded",
+            headers = headersFor("$mainUrl/"),
             interceptor = cfKiller
         ).document
         return collectCards(doc)
     }
 
     private fun extractArrayContent(scriptContent: String, arrayName: String): String {
-        val match = Regex(&quot;&quot;&quot;\b$arrayName\s*=\s*\[&quot;&quot;&quot;).find(scriptContent) ?: return &quot;&quot;
+        val match = Regex("""\b$arrayName\s*=\s*\[""").find(scriptContent) ?: return ""
         val contentStart = match.range.last + 1
         var depth = 1
         var inString = false
         var escapeNext = false
         var i = contentStart
-        while (i &lt; scriptContent.length) {
+        while (i < scriptContent.length) {
             val c = scriptContent[i]
             when {
-                escapeNext -&gt; escapeNext = false
-                c == &#x27;\\&#x27; -&gt; escapeNext = true
-                c == &#x27;&quot;&#x27; -&gt; inString = !inString
-                !inString &amp;&amp; c == &#x27;[&#x27; -&gt; depth++
-                !inString &amp;&amp; c == &#x27;]&#x27; -&gt; {
+                escapeNext -> escapeNext = false
+                c == '\\' -> escapeNext = true
+                c == '"' -> inString = !inString
+                !inString && c == '[' -> depth++
+                !inString && c == ']' -> {
                     depth--
                     if (depth == 0) return scriptContent.substring(contentStart, i)
                 }
             }
             i++
         }
-        return &quot;&quot;
+        return ""
     }
 
-    private fun extractJsonObjects(jsonArray: String): List&lt;String&gt; {
-        val objects = mutableListOf&lt;String&gt;()
+    private fun extractJsonObjects(jsonArray: String): List<String> {
+        val objects = mutableListOf<String>()
         var depth = 0
         var current = StringBuilder()
         var inString = false
         var escapeNext = false
         for (c in jsonArray) {
             when {
-                escapeNext -&gt; {
+                escapeNext -> {
                     current.append(c)
                     escapeNext = false
                 }
-                c == &#x27;\\&#x27; -&gt; {
+                c == '\\' -> {
                     current.append(c)
                     escapeNext = true
                 }
-                c == &#x27;&quot;&#x27; -&gt; {
+                c == '"' -> {
                     current.append(c)
                     inString = !inString
                 }
-                !inString &amp;&amp; c == &#x27;{&#x27; -&gt; {
-                    if (depth == 0) current = StringBuilder(&quot;{&quot;) else current.append(c)
+                !inString && c == '{' -> {
+                    if (depth == 0) current = StringBuilder("{") else current.append(c)
                     depth++
                 }
-                !inString &amp;&amp; c == &#x27;}&#x27; -&gt; {
+                !inString && c == '}' -> {
                     depth--
                     current.append(c)
                     if (depth == 0) objects.add(current.toString())
                 }
-                else -&gt; if (depth &gt; 0) current.append(c)
+                else -> if (depth > 0) current.append(c)
             }
         }
         return objects
@@ -187,35 +187,35 @@ class Goyabu(override var mainUrl: String = &quot;https://goyabu.io&quot;) : Mai
 
     private fun extractJsonValue(json: String, vararg keys: String): String? {
         for (key in keys) {
-            Regex(&quot;&quot;&quot;&quot;$key&quot;\s*:\s*&quot;([^&quot;]*)&quot;&quot;&quot;&quot;)
+            Regex(""""$key"\s*:\s*"([^"]*)"""")
                 .find(json)?.groupValues?.getOrNull(1)?.let { return it }
-            Regex(&quot;&quot;&quot;&quot;$key&quot;\s*:\s*(\d+)&quot;&quot;&quot;)
+            Regex(""""$key"\s*:\s*(\d+)""")
                 .find(json)?.groupValues?.getOrNull(1)?.let { return it }
         }
         return null
     }
 
-    private fun extractEpisodesFromAllEpisodes(doc: Document): List&lt;Episode&gt; {
-        val episodes = mutableListOf&lt;Episode&gt;()
-        for (script in doc.select(&quot;script&quot;)) {
+    private fun extractEpisodesFromAllEpisodes(doc: Document): List<Episode> {
+        val episodes = mutableListOf<Episode>()
+        for (script in doc.select("script")) {
             val content = script.html()
-            if (!content.contains(&quot;allEpisodes&quot;)) continue
-            val arrayContent = extractArrayContent(content, &quot;allEpisodes&quot;)
+            if (!content.contains("allEpisodes")) continue
+            val arrayContent = extractArrayContent(content, "allEpisodes")
             if (arrayContent.isBlank()) continue
 
-            extractJsonObjects(arrayContent).forEachIndexed { idx, obj -&gt;
-                val epNum = extractJsonValue(obj, &quot;episodio&quot;, &quot;episode&quot;, &quot;number&quot;)
+            extractJsonObjects(arrayContent).forEachIndexed { idx, obj ->
+                val epNum = extractJsonValue(obj, "episodio", "episode", "number")
                     ?.toIntOrNull() ?: (idx + 1)
-                val rawId = extractJsonValue(obj, &quot;id&quot;, &quot;url&quot;, &quot;link&quot;).orEmpty()
+                val rawId = extractJsonValue(obj, "id", "url", "link").orEmpty()
                 val epUrl = when {
-                    rawId.matches(Regex(&quot;&quot;&quot;^\d+$&quot;&quot;&quot;)) -&gt; &quot;$mainUrl/$rawId&quot;
-                    rawId.startsWith(&quot;http&quot;) -&gt; rawId
-                    rawId.startsWith(&quot;/&quot;) -&gt; &quot;$mainUrl$rawId&quot;
-                    rawId.isNotBlank() -&gt; fixUrl(rawId)
-                    else -&gt; return@forEachIndexed
+                    rawId.matches(Regex("""^\d+$""")) -> "$mainUrl/$rawId"
+                    rawId.startsWith("http") -> rawId
+                    rawId.startsWith("/") -> "$mainUrl$rawId"
+                    rawId.isNotBlank() -> fixUrl(rawId)
+                    else -> return@forEachIndexed
                 }
-                val epTitle = extractJsonValue(obj, &quot;title&quot;, &quot;name&quot;)
-                    ?.takeIf { it.isNotBlank() } ?: &quot;Episódio $epNum&quot;
+                val epTitle = extractJsonValue(obj, "title", "name")
+                    ?.takeIf { it.isNotBlank() } ?: "Episódio $epNum"
 
                 episodes.add(
                     newEpisode(epUrl) {
@@ -230,30 +230,30 @@ class Goyabu(override var mainUrl: String = &quot;https://goyabu.io&quot;) : Mai
         return episodes
     }
 
-    private fun extractEpisodesFromDom(root: Element, pageUrl: String): List&lt;Episode&gt; {
-        val scoped = root.select(&quot;.boxEP a[href], #episodios-player a[href], .episodes-list a[href], .episodios a[href]&quot;)
-        val anchors = if (scoped.isNotEmpty()) scoped else root.select(&quot;a[href]&quot;)
+    private fun extractEpisodesFromDom(root: Element, pageUrl: String): List<Episode> {
+        val scoped = root.select(".boxEP a[href], #episodios-player a[href], .episodes-list a[href], .episodios a[href]")
+        val anchors = if (scoped.isNotEmpty()) scoped else root.select("a[href]")
 
-        return anchors.mapIndexedNotNull { index, a -&gt;
-            val rawEpUrl = a.attr(&quot;href&quot;)
+        return anchors.mapIndexedNotNull { index, a ->
+            val rawEpUrl = a.attr("href")
             if (rawEpUrl.isBlank()) return@mapIndexedNotNull null
             val epUrl = fixUrl(rawEpUrl)
-            if (epUrl.isBlank() || epUrl == pageUrl || epUrl.contains(&quot;/anime/&quot;)) {
+            if (epUrl.isBlank() || epUrl == pageUrl || epUrl.contains("/anime/")) {
                 return@mapIndexedNotNull null
             }
 
-            val isEpLink = Regex(&quot;&quot;&quot;/\d+/?$&quot;&quot;&quot;).containsMatchIn(epUrl) ||
-                epUrl.contains(&quot;/episodio&quot;, ignoreCase = true)
+            val isEpLink = Regex("""/\d+/?$""").containsMatchIn(epUrl) ||
+                epUrl.contains("/episodio", ignoreCase = true)
             if (!isEpLink) return@mapIndexedNotNull null
 
-            val epNum = a.selectFirst(&quot;.ep-num&quot;)?.text()?.trim()?.toIntOrNull()
-                ?: Regex(&quot;&quot;&quot;Epis[oó]dio\s*(\d+)&quot;&quot;&quot;, RegexOption.IGNORE_CASE)
+            val epNum = a.selectFirst(".ep-num")?.text()?.trim()?.toIntOrNull()
+                ?: Regex("""Epis[oó]dio\s*(\d+)""", RegexOption.IGNORE_CASE)
                     .find(a.text())?.groupValues?.getOrNull(1)?.toIntOrNull()
-                ?: Regex(&quot;&quot;&quot;(\d+)&quot;&quot;&quot;).find(a.text())?.groupValues?.getOrNull(1)?.toIntOrNull()
+                ?: Regex("""(\d+)""").find(a.text())?.groupValues?.getOrNull(1)?.toIntOrNull()
                 ?: (index + 1)
 
             newEpisode(epUrl) {
-                this.name = &quot;Episódio $epNum&quot;
+                this.name = "Episódio $epNum"
                 this.episode = epNum
                 this.season = 1
             }
@@ -264,30 +264,30 @@ class Goyabu(override var mainUrl: String = &quot;https://goyabu.io&quot;) : Mai
         val fixedUrl = fixUrl(url)
         val doc = app.get(
             url = fixedUrl,
-            headers = headersFor(&quot;$mainUrl/&quot;),
+            headers = headersFor("$mainUrl/"),
             interceptor = cfKiller
         ).document
 
-        val rawTitle = doc.selectFirst(&quot;h1, .headTitle, .title-post&quot;)?.text().orEmpty()
-        val title = rawTitle.trim().ifBlank { &quot;Anime&quot; }
+        val rawTitle = doc.selectFirst("h1, .headTitle, .title-post")?.text().orEmpty()
+        val title = rawTitle.trim().ifBlank { "Anime" }
 
-        val ogImg = doc.selectFirst(&quot;meta[property=&#x27;og:image&#x27;]&quot;)?.attr(&quot;content&quot;).orEmpty()
+        val ogImg = doc.selectFirst("meta[property='og:image']")?.attr("content").orEmpty()
         val poster = ogImg.takeIf { it.isNotBlank() }?.let { fixUrl(it) } ?: extractPoster(doc)
 
-        val rawPlot = doc.selectFirst(&quot;meta[name=&#x27;description&#x27;]&quot;)?.attr(&quot;content&quot;)
-            ?: doc.selectFirst(&quot;.streamer-sinopse, .sinopse, .wp-content p&quot;)?.text()
+        val rawPlot = doc.selectFirst("meta[name='description']")?.attr("content")
+            ?: doc.selectFirst(".streamer-sinopse, .sinopse, .wp-content p")?.text()
         val plot = rawPlot?.trim()
 
-        val episodes = mutableListOf&lt;Episode&gt;()
+        val episodes = mutableListOf<Episode>()
         episodes.addAll(extractEpisodesFromAllEpisodes(doc))
 
         if (episodes.isEmpty()) {
-            val animeId = Regex(&quot;&quot;&quot;anime_id[&quot;&#x27;]?\s*[:=]\s*[&quot;&#x27;]?(\d+)&quot;&quot;&quot;)
+            val animeId = Regex("""anime_id["']?\s*[:=]\s*["']?(\d+)""")
                 .find(doc.html())?.groupValues?.getOrNull(1)
             if (!animeId.isNullOrBlank()) {
                 val ajaxDoc = try {
                     app.get(
-                        url = &quot;$mainUrl/wp-admin/admin-ajax.php?action=get_anime_episodes&amp;anime_id=$animeId&quot;,
+                        url = "$mainUrl/wp-admin/admin-ajax.php?action=get_anime_episodes&anime_id=$animeId",
                         headers = headersFor(fixedUrl),
                         interceptor = cfKiller
                     ).document
@@ -308,10 +308,10 @@ class Goyabu(override var mainUrl: String = &quot;https://goyabu.io&quot;) : Mai
             .distinctBy { it.data }
             .sortedBy { it.episode }
 
-        val badgeText = doc.select(&quot;.audio-box, .dub, .audio, .tag, .badge, .info, h1&quot;).text()
+        val badgeText = doc.select(".audio-box, .dub, .audio, .tag, .badge, .info, h1").text()
         val dubStatus = if (
-            title.contains(&quot;Dublado&quot;, ignoreCase = true) ||
-            badgeText.contains(&quot;Dublado&quot;, ignoreCase = true)
+            title.contains("Dublado", ignoreCase = true) ||
+            badgeText.contains("Dublado", ignoreCase = true)
         ) {
             DubStatus.Dubbed
         } else {
@@ -330,8 +330,8 @@ class Goyabu(override var mainUrl: String = &quot;https://goyabu.io&quot;) : Mai
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
-        subtitleCallback: (SubtitleFile) -&gt; Unit,
-        callback: (ExtractorLink) -&gt; Unit
+        subtitleCallback: (SubtitleFile) -> Unit,
+        callback: (ExtractorLink) -> Unit
     ): Boolean {
         val episodeUrl = fixUrl(data)
         return GoyabuExtractor.extractVideoLinks(
