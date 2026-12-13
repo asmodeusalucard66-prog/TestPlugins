@@ -17,14 +17,14 @@ import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream3.utils.newExtractorLink
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLDecoder
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.coroutines.resume
+import java.util.concurrent.atomic.AtomicReference
 
 object GoyabuExtractor {
     private const val MOBILE_UA =
@@ -191,75 +191,82 @@ object GoyabuExtractor {
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private suspend fun captureVideoPlaybackViaWebView(
+    private fun captureVideoPlaybackViaWebView(
         targetUrl: String,
         refererUrl: String,
         context: Context? = null,
         timeoutMs: Long = 18_000L
     ): String? {
         val ctx = context ?: return null
-        return withTimeoutOrNull(timeoutMs) {
-            suspendCancellableCoroutine { cont ->
-                val mainHandler = Handler(Looper.getMainLooper())
-                val finished = AtomicBoolean(false)
-                var webView: WebView? = null
+        val latch = CountDownLatch(1)
+        val finished = AtomicBoolean(false)
+        val capturedRef = AtomicReference<String?>(null)
+        val mainHandler = Handler(Looper.getMainLooper())
+        var webView: WebView? = null
 
-                fun finishOnce(result: String?) {
-                    if (!finished.compareAndSet(false, true)) return
-                    mainHandler.post {
-                        try {
-                            webView?.stopLoading()
-                            webView?.destroy()
-                        } catch (_: Exception) {
-                        }
-                        if (cont.isActive) cont.resume(result)
-                    }
+        fun finishOnce(result: String?) {
+            if (!finished.compareAndSet(false, true)) return
+            capturedRef.set(result)
+            mainHandler.post {
+                try {
+                    webView?.stopLoading()
+                    webView?.destroy()
+                } catch (_: Exception) {
                 }
-
-                cont.invokeOnCancellation {
-                    finishOnce(null)
-                }
-
-                mainHandler.post {
-                    try {
-                        val wv = WebView(ctx).apply {
-                            webView = this
-                            settings.javaScriptEnabled = true
-                            settings.domStorageEnabled = true
-                            settings.mediaPlaybackRequiresUserGesture = false
-                            settings.userAgentString = MOBILE_UA
-                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                            CookieManager.getInstance().setAcceptCookie(true)
-                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-
-                            webViewClient = object : WebViewClient() {
-                                override fun shouldInterceptRequest(
-                                    view: WebView?,
-                                    request: WebResourceRequest?
-                                ): WebResourceResponse? {
-                                    val url = request?.url?.toString().orEmpty()
-                                    if (isTargetMediaUrl(url)) {
-                                        finishOnce(url)
-                                    }
-                                    return super.shouldInterceptRequest(view, request)
-                                }
-
-                                override fun onLoadResource(view: WebView?, url: String?) {
-                                    val u = url.orEmpty()
-                                    if (isTargetMediaUrl(u)) {
-                                        finishOnce(u)
-                                    }
-                                    super.onLoadResource(view, url)
-                                }
-                            }
-                        }
-                        wv.loadUrl(targetUrl, mapOf("Referer" to refererUrl))
-                    } catch (_: Exception) {
-                        finishOnce(null)
-                    }
-                }
+                latch.countDown()
             }
         }
+
+        mainHandler.post {
+            try {
+                val wv = WebView(ctx).apply {
+                    webView = this
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    settings.mediaPlaybackRequiresUserGesture = false
+                    settings.userAgentString = MOBILE_UA
+                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                    CookieManager.getInstance().setAcceptCookie(true)
+                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldInterceptRequest(
+                            view: WebView?,
+                            request: WebResourceRequest?
+                        ): WebResourceResponse? {
+                            val url = request?.url?.toString().orEmpty()
+                            if (isTargetMediaUrl(url)) {
+                                finishOnce(url)
+                            }
+                            return super.shouldInterceptRequest(view, request)
+                        }
+
+                        override fun onLoadResource(view: WebView?, url: String?) {
+                            val u = url.orEmpty()
+                            if (isTargetMediaUrl(u)) {
+                                finishOnce(u)
+                            }
+                            super.onLoadResource(view, url)
+                        }
+                    }
+                }
+                wv.loadUrl(targetUrl, mapOf("Referer" to refererUrl))
+            } catch (_: Exception) {
+                finishOnce(null)
+            }
+        }
+
+        try {
+            latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+
+        if (!finished.get()) {
+            finishOnce(capturedRef.get())
+        }
+
+        return capturedRef.get()
     }
 
     suspend fun extractVideoLinks(
