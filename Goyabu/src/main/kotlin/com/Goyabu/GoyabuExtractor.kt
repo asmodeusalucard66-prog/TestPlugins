@@ -10,13 +10,14 @@ import org.json.JSONObject
 
 object GoyabuExtractor {
 
-    private const val BLOGGER_HOST = "https://www.blogger.com"
     private const val SYNC_UA =
         "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
-    // Apenas itags MP4 muxados (vídeo + áudio)
+    private const val BLOGGER_HOST = "https://www.blogger.com"
+
     private val muxedMp4Itags = mapOf(
         22 to 720,
+        37 to 1080,
         59 to 480,
         35 to 480,
         18 to 360,
@@ -26,16 +27,15 @@ object GoyabuExtractor {
     private fun decodeEscapes(raw: String): String {
         var s = raw
         repeat(3) {
-            s = s.replace("\\u003d", "=")
-                .replace("\\u003D", "=")
+            s = s
+                .replace("\\u003d", "=")
                 .replace("\\u0026", "&")
                 .replace("\\u002F", "/")
-                .replace("\\u002f", "/")
                 .replace("\\/", "/")
                 .replace("\\&", "&")
                 .replace("&", "&")
         }
-        return s.replace("\\", "").trim()
+        return s.replace("\\", "")
     }
 
     private fun qualityFromHeight(height: Int): Int = when {
@@ -47,47 +47,72 @@ object GoyabuExtractor {
         else -> Qualities.Unknown.value
     }
 
+    private fun priorityScore(height: Int): Int = when (height) {
+        720 -> 100
+        1080 -> 90
+        480 -> 80
+        360 -> 70
+        else -> 50
+    }
+
+    private fun parseAjaxPlayJson(jsonText: String): List<Pair<String, Int>> {
+        return try {
+            val root = JSONObject(jsonText)
+            if (!root.optBoolean("success", false)) return emptyList()
+            val data = root.optJSONObject("data") ?: return emptyList()
+            val playArray = data.optJSONArray("play") ?: return emptyList()
+            val result = mutableListOf<Pair<String, Int>>()
+            for (i in 0 until playArray.length()) {
+                val item = playArray.optJSONObject(i) ?: continue
+                val src = item.optString("src").trim()
+                if (src.isBlank()) continue
+                val size = item.optString("size")
+                    .ifBlank { item.optInt("size", 720).toString() }
+                    .replace(Regex("""\D"""), "")
+                    .toIntOrNull() ?: 720
+                result.add(src to size)
+            }
+            result
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
     private fun parseStreamsFromPayload(rawPayload: String): List<Pair<String, Int>> {
         val found = linkedMapOf<String, Int>()
 
-        // 1. Extrai diretamente as strings completas entre aspas que contenham videoplayback (preserva 100% do sig=)
-        val quotedUrlRegex = Regex("""https?:\\?/\\?/[^"'\s]+?googlevideo\.com\\?/videoplayback[^"'\s]+""")
-        for (match in quotedUrlRegex.findAll(rawPayload)) {
-            val cleanUrl = decodeEscapes(match.value)
-            if (!cleanUrl.startsWith("http") || cleanUrl.contains("sabr=1")) continue
-
-            val itag = Regex("""[?&]itag=(\d+)""").find(cleanUrl)?.groupValues?.getOrNull(1)?.toIntOrNull()
-            if (itag != null && muxedMp4Itags.containsKey(itag)) {
-                val quality = muxedMp4Itags[itag] ?: 360
-                if (!found.containsKey(cleanUrl)) {
-                    found[cleanUrl] = quality
+        val decodedFull = decodeEscapes(rawPayload)
+        val formatsMatch = Regex(""""formats"\s*:\s*(\[[\s\S]*?\])""").find(decodedFull)
+        if (formatsMatch != null) {
+            try {
+                val arr = JSONArray(formatsMatch.groupValues[1])
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val url = decodeEscapes(obj.optString("url").trim())
+                    if (!url.contains("googlevideo.com") || url.contains("sabr=1")) continue
+                    val itag = obj.optInt("itag", 0)
+                    val quality = muxedMp4Itags[itag] ?: continue
+                    found[url] = quality
                 }
+            } catch (_: Exception) {
             }
         }
 
-        // 2. Fallback via JSON streamingData.formats
-        if (found.isEmpty()) {
-            val unescapedPayload = decodeEscapes(rawPayload)
-            val formatsMatch = Regex(""""formats"\s*:\s*(\[[\s\S]*?\])""").find(unescapedPayload)
-            if (formatsMatch != null) {
-                try {
-                    val arr = JSONArray(formatsMatch.groupValues[1])
-                    for (i in 0 until arr.length()) {
-                        val obj = arr.optJSONObject(i) ?: continue
-                        val url = decodeEscapes(obj.optString("url"))
-                        if (!url.contains("googlevideo.com") || url.contains("sabr=1")) continue
-                        val itag = obj.optInt("itag", 0)
-                        if (itag != 0 && !muxedMp4Itags.containsKey(itag)) continue
-                        val quality = muxedMp4Itags[itag] ?: 360
-                        found[url] = quality
-                    }
-                } catch (_: Exception) {
-                }
+        val quotedUrlRegex = Regex("""https?:\\?/\\?/[^"'\s]+?googlevideo\.com\\?/videoplayback[^"'\s]+""")
+        for (match in quotedUrlRegex.findAll(rawPayload)) {
+            val cleanUrl = decodeEscapes(match.value).trimEnd(',', ']', '}', '"', '\'')
+            if (!cleanUrl.contains("googlevideo.com/videoplayback")) continue
+            if (cleanUrl.contains("sabr=1")) continue
+
+            val itag = Regex("""[?&]itag=(\d+)""").find(cleanUrl)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            val quality = muxedMp4Itags[itag] ?: continue
+            if (!found.containsKey(cleanUrl)) {
+                found[cleanUrl] = quality
             }
         }
 
         return found.entries
-            .sortedByDescending { it.value }
+            .sortedByDescending { priorityScore(it.value) }
             .map { it.key to it.value }
     }
 
@@ -102,16 +127,14 @@ object GoyabuExtractor {
             .find(bloggerPlayerUrl)?.groupValues?.getOrNull(1)
             ?: return false
 
-        val reqHeaders = mapOf(
-            "Referer" to episodeUrl,
-            "User-Agent" to SYNC_UA
-        )
-
         val videoPageUrl = "$BLOGGER_HOST/video.g?token=$token"
         val bloggerHtml = try {
             app.get(
                 url = videoPageUrl,
-                headers = reqHeaders
+                headers = mapOf(
+                    "Referer" to episodeUrl,
+                    "User-Agent" to SYNC_UA
+                )
             ).text
         } catch (_: Exception) {
             ""
@@ -154,7 +177,6 @@ object GoyabuExtractor {
 
         if (streams.isEmpty()) return false
 
-        // Sem Origin header para não acionar bloqueio CORS em Range requests do ExoPlayer
         val playbackHeaders = mapOf(
             "User-Agent" to SYNC_UA,
             "Referer" to "$BLOGGER_HOST/"
@@ -179,29 +201,6 @@ object GoyabuExtractor {
         }
 
         return emittedAny
-    }
-
-    private fun parseAjaxPlayJson(jsonText: String): List<Pair<String, Int>> {
-        return try {
-            val root = JSONObject(jsonText)
-            if (!root.optBoolean("success", false)) return emptyList()
-            val data = root.optJSONObject("data") ?: return emptyList()
-            val playArray = data.optJSONArray("play") ?: return emptyList()
-            val result = mutableListOf<Pair<String, Int>>()
-            for (i in 0 until playArray.length()) {
-                val item = playArray.optJSONObject(i) ?: continue
-                val src = item.optString("src").trim()
-                if (src.isBlank()) continue
-                val size = item.optString("size")
-                    .ifBlank { item.optInt("size", 720).toString() }
-                    .replace(Regex("""\D"""), "")
-                    .toIntOrNull() ?: 720
-                result.add(src to size)
-            }
-            result
-        } catch (_: Exception) {
-            emptyList()
-        }
     }
 
     suspend fun extractFromPlayer(
