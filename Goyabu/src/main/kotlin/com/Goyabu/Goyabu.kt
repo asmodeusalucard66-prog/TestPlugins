@@ -88,7 +88,7 @@ class Goyabu(override var mainUrl: String = "https://goyabu.io") : MainAPI() {
         }
     }
 
-    private fun collectCards(doc: Document): List<SearchResponse> {
+    private fun collectCards(doc: Document): List {
         val primary = doc.select("article, .boxAN, .anime-card, .item, .post, .box_anime, .anime-item")
             .mapNotNull { el -> parseSearchCard(el) }
             .distinctBy { it.url }
@@ -101,16 +101,7 @@ class Goyabu(override var mainUrl: String = "https://goyabu.io") : MainAPI() {
     }
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
-        val url = if (page <= 1) request.data.removeSuffix("page/") else "${request.data}$page/"
-        val doc = app.get(
-            url = url,
-            headers = headersFor("$mainUrl/"),
-            interceptor = cfKiller
-        ).document
-        return newHomePageResponse(request.name, collectCards(doc))
-    }
-
-    override suspend fun search(query: String): List<SearchResponse> {
+        val url = if (page  {
         val clean = query.trim()
         if (clean.isBlank()) return emptyList()
         val encoded = URLEncoder.encode(clean, "UTF-8")
@@ -123,16 +114,13 @@ class Goyabu(override var mainUrl: String = "https://goyabu.io") : MainAPI() {
     }
 
     private fun extractArrayContent(scriptContent: String, arrayName: String): String {
-        val match = Regex("""\b$arrayName\s*=\s*\[""").find(scriptContent) ?: return ""
+        val match = Regex("""\b$arrayName\s*=\s*\[" "").find(scriptContent) ?: return ""
         val contentStart = match.range.last + 1
         var depth = 1
         var inString = false
         var escapeNext = false
         var i = contentStart
-        while (i < scriptContent.length) {
-            val c = scriptContent[i]
-            when {
-                escapeNext -> escapeNext = false
+        while (i  escapeNext = false
                 c == '\\' -> escapeNext = true
                 c == '"' -> inString = !inString
                 !inString && c == '[' -> depth++
@@ -146,8 +134,8 @@ class Goyabu(override var mainUrl: String = "https://goyabu.io") : MainAPI() {
         return ""
     }
 
-    private fun extractJsonObjects(jsonArray: String): List<String> {
-        val objects = mutableListOf<String>()
+    private fun extractJsonObjects(jsonArray: String): List {
+        val objects = mutableListOf()
         var depth = 0
         var current = StringBuilder()
         var inString = false
@@ -191,8 +179,8 @@ class Goyabu(override var mainUrl: String = "https://goyabu.io") : MainAPI() {
         return null
     }
 
-    private fun extractEpisodesFromAllEpisodes(doc: Document): List<Episode> {
-        val episodes = mutableListOf<Episode>()
+    private fun extractEpisodesFromAllEpisodes(doc: Document): List {
+        val episodes = mutableListOf()
         for (script in doc.select("script")) {
             val content = script.html()
             if (!content.contains("allEpisodes")) continue
@@ -224,7 +212,7 @@ class Goyabu(override var mainUrl: String = "https://goyabu.io") : MainAPI() {
         return episodes
     }
 
-    private fun extractEpisodesFromDom(root: Element, pageUrl: String): List<Episode> {
+    private fun extractEpisodesFromDom(root: Element, pageUrl: String): List {
         val scoped = root.select(".boxEP a[href], #episodios-player a[href], .episodes-list a[href], .episodios a[href]")
         val anchors = if (scoped.isNotEmpty()) scoped else root.select("a[href]")
         return anchors.mapIndexedNotNull { index, a ->
@@ -282,7 +270,7 @@ class Goyabu(override var mainUrl: String = "https://goyabu.io") : MainAPI() {
             .filter { it.isNotBlank() }
             .distinct()
 
-        val episodes = mutableListOf<Episode>()
+        val episodes = mutableListOf()
         episodes.addAll(extractEpisodesFromAllEpisodes(doc))
 
         if (episodes.isEmpty()) {
@@ -340,7 +328,7 @@ class Goyabu(override var mainUrl: String = "https://goyabu.io") : MainAPI() {
         }
     }
 
-    private suspend fun resolvePlayerUrl(episodeUrl: String): String? {
+    private suspend fun resolveAllPlayerUrls(episodeUrl: String): List<Pair<String, String>> {
         val response = try {
             app.get(
                 url = episodeUrl,
@@ -348,36 +336,57 @@ class Goyabu(override var mainUrl: String = "https://goyabu.io") : MainAPI() {
                 interceptor = cfKiller
             )
         } catch (_: Exception) {
-            return null
+            return emptyList()
         }
 
         val pageHtml = response.text
         val doc = response.document
+        val players = linkedMapOf<String, String>()
         val bloggerHost = "https://www.blogger.com"
         val bloggerPath = "/video.g?token="
 
+        doc.select("[data-blogger-url-encrypted]").forEachIndexed { idx, el ->
+            val enc = el.attr("data-blogger-url-encrypted")
+            val decodedUrl = decryptBloggerUrl(enc)
+            if (!decodedUrl.isNullOrBlank() && !players.containsKey(decodedUrl)) {
+                val btnLabel = el.text().trim().ifBlank { "Player ${idx + 1}" }
+                players[decodedUrl] = "$name ($btnLabel)"
+            }
+        }
+
         Regex("""https?://(?:www\.)?blogger\.com/video\.g\?token=[A-Za-z0-9_\-.]+""")
-            .find(pageHtml)?.value?.let { return it }
+            .findAll(pageHtml)
+            .forEachIndexed { idx, match ->
+                val url = match.value.replace("&", "&")
+                if (!players.containsKey(url)) {
+                    players[url] = "$name P${idx + 1}"
+                }
+            }
 
         val tokenMatch = Regex("""blogger_token["']?\s*[:=]\s*["']([A-Za-z0-9_\-.]+)["']""")
             .find(pageHtml)?.groupValues?.getOrNull(1)
         if (!tokenMatch.isNullOrBlank()) {
-            return bloggerHost + bloggerPath + tokenMatch
+            val url = "$bloggerHost$bloggerPath$tokenMatch"
+            if (!players.containsKey(url)) {
+                players[url] = name
+            }
         }
 
-        val encrypted = doc.selectFirst("[data-blogger-url-encrypted]")
-            ?.attr("data-blogger-url-encrypted")
-            .orEmpty()
-        decryptBloggerUrl(encrypted)?.let { return it }
-
-        return doc.select("iframe[src]")
+        doc.select("iframe[src]")
             .map { it.attr("abs:src").ifBlank { it.attr("src") } }
-            .firstOrNull {
+            .filter {
                 it.isNotBlank() &&
                     !it.contains("google") &&
                     !it.contains("facebook") &&
                     !it.contains("crwdcntrl")
             }
+            .forEachIndexed { idx, iframeUrl ->
+                if (!players.containsKey(iframeUrl)) {
+                    players[iframeUrl] = "$name Alt ${idx + 1}"
+                }
+            }
+
+        return players.map { it.key to it.value }
     }
 
     override suspend fun loadLinks(
@@ -387,13 +396,20 @@ class Goyabu(override var mainUrl: String = "https://goyabu.io") : MainAPI() {
         callback: (ExtractorLink) -> Unit
     ): Boolean {
         val episodeUrl = fixUrl(data)
-        val playerPayload = resolvePlayerUrl(episodeUrl) ?: return false
-        return GoyabuExtractor.extractFromPlayer(
-            playerUrlOrJson = playerPayload,
-            episodeUrl = episodeUrl,
-            sourceName = name,
-            labelPrefix = name,
-            callback = callback
-        )
+        val allPlayers = resolveAllPlayerUrls(episodeUrl)
+        if (allPlayers.isEmpty()) return false
+
+        var anySuccess = false
+        for ((playerUrl, label) in allPlayers) {
+            val ok = GoyabuExtractor.extractFromPlayer(
+                playerUrlOrJson = playerUrl,
+                episodeUrl = episodeUrl,
+                sourceName = name,
+                labelPrefix = label,
+                callback = callback
+            )
+            if (ok) anySuccess = true
+        }
+        return anySuccess
     }
 }
