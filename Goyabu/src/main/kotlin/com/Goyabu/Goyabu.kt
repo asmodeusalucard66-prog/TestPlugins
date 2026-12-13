@@ -1,10 +1,15 @@
 package com.Goyabu
 
+import android.util.Base64
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.network.CloudflareKiller
 import com.lagradost.cloudstream3.utils.ExtractorLink
+import com.lagradost.cloudstream3.utils.Qualities
+import com.lagradost.cloudstream3.utils.newExtractorLink
+import org.json.JSONObject
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import java.net.URI
 import java.net.URLEncoder
 
 class Goyabu(override var mainUrl: String = "https://goyabu.io") : MainAPI() {
@@ -18,7 +23,8 @@ class Goyabu(override var mainUrl: String = "https://goyabu.io") : MainAPI() {
     private val cfKiller = CloudflareKiller()
 
     private fun headersFor(referer: String = "$mainUrl/"): Map<String, String> = mapOf(
-        "Referer" to referer
+        "Referer" to referer,
+        "User-Agent" to USER_AGENT
     )
 
     override val mainPage = mainPageOf(
@@ -214,7 +220,7 @@ class Goyabu(override var mainUrl: String = "https://goyabu.io") : MainAPI() {
                     rawId.isNotBlank() -> fixUrl(rawId)
                     else -> return@forEachIndexed
                 }
-                val epTitle = extractJsonValue(obj, "title", "name")
+                val epTitle = extractJsonValue(obj, "episode_name", "title", "name")
                     ?.takeIf { it.isNotBlank() } ?: "Episódio $epNum"
 
                 episodes.add(
@@ -260,6 +266,15 @@ class Goyabu(override var mainUrl: String = "https://goyabu.io") : MainAPI() {
         }
     }
 
+    private fun extractAnimeId(doc: Document): String? {
+        val html = doc.html()
+        return Regex("""animePostId\s*=\s*(\d+)""").find(html)?.groupValues?.getOrNull(1)
+            ?: Regex("""anime_id["']?\s*[:=]\s*["']?(\d+)""").find(html)?.groupValues?.getOrNull(1)
+            ?: Regex("""[?&]p=(\d+)""").find(
+                doc.selectFirst("link[rel='shortlink']")?.attr("href").orEmpty()
+            )?.groupValues?.getOrNull(1)
+    }
+
     override suspend fun load(url: String): LoadResponse {
         val fixedUrl = fixUrl(url)
         val doc = app.get(
@@ -268,22 +283,28 @@ class Goyabu(override var mainUrl: String = "https://goyabu.io") : MainAPI() {
             interceptor = cfKiller
         ).document
 
-        val rawTitle = doc.selectFirst("h1, .headTitle, .title-post")?.text().orEmpty()
+        val rawTitle = doc.selectFirst("h1.text-hidden, h1, .headTitle, .title-post")?.text().orEmpty()
         val title = rawTitle.trim().ifBlank { "Anime" }
 
         val ogImg = doc.selectFirst("meta[property='og:image']")?.attr("content").orEmpty()
         val poster = ogImg.takeIf { it.isNotBlank() }?.let { fixUrl(it) } ?: extractPoster(doc)
 
-        val rawPlot = doc.selectFirst("meta[name='description']")?.attr("content")
+        val rawPlot = doc.selectFirst(".streamer-sinopse .sinopse-full, .streamer-sinopse .sinopse-short")
+            ?.text()?.ifBlank { null }
+            ?: doc.selectFirst("meta[name='description']")?.attr("content")
             ?: doc.selectFirst(".streamer-sinopse, .sinopse, .wp-content p")?.text()
         val plot = rawPlot?.trim()
+
+        val tags = doc.select(".streamer-categories a, a[href*='/generos/'], a[href*='/genero/']")
+            .map { it.text().trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
 
         val episodes = mutableListOf<Episode>()
         episodes.addAll(extractEpisodesFromAllEpisodes(doc))
 
         if (episodes.isEmpty()) {
-            val animeId = Regex("""anime_id["']?\s*[:=]\s*["']?(\d+)""")
-                .find(doc.html())?.groupValues?.getOrNull(1)
+            val animeId = extractAnimeId(doc)
             if (!animeId.isNullOrBlank()) {
                 val ajaxDoc = try {
                     app.get(
@@ -323,6 +344,9 @@ class Goyabu(override var mainUrl: String = "https://goyabu.io") : MainAPI() {
                 this.posterUrl = poster
             }
             this.plot = plot
+            if (tags.isNotEmpty()) {
+                this.tags = tags
+            }
             addEpisodes(dubStatus, finalEpisodes)
         }
     }
@@ -341,5 +365,166 @@ class Goyabu(override var mainUrl: String = "https://goyabu.io") : MainAPI() {
             cfKiller = cfKiller,
             callback = callback
         )
+    }
+}
+
+object GoyabuExtractor {
+
+    private fun decryptBloggerUrl(encrypted: String): String? {
+        val clean = encrypted.trim()
+        if (clean.isBlank()) return null
+        return try {
+            val decoded = String(Base64.decode(clean, Base64.DEFAULT), Charsets.UTF_8)
+            decoded.reversed().takeIf { it.startsWith("http") }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun extractBloggerToken(html: String): String? {
+        val patterns = listOf(
+            Regex(""""blogger_token"\s*:\s*"([^"]+)""""),
+            Regex("""blogger_token['"]?\s*[:=]\s*['"]([^'"]+)['"]"""),
+            Regex("""blogger\.com/video\.g\?token=([A-Za-z0-9_\-\.]+)""")
+        )
+        for (regex in patterns) {
+            val match = regex.find(html)?.groupValues?.getOrNull(1)?.trim()
+            if (!match.isNullOrBlank()) return match
+        }
+        return null
+    }
+
+    private fun parsePlaySources(jsonText: String): List<Pair<String, Int>> {
+        val root = JSONObject(jsonText)
+        if (!root.optBoolean("success", false)) return emptyList()
+        val data = root.optJSONObject("data") ?: return emptyList()
+        val playArray = data.optJSONArray("play") ?: return emptyList()
+
+        val result = mutableListOf<Pair<String, Int>>()
+        for (i in 0 until playArray.length()) {
+            val item = playArray.optJSONObject(i) ?: continue
+            val src = item.optString("src").trim()
+            if (src.isBlank()) continue
+            val size = item.optString("size")
+                .ifBlank { item.optInt("size", 720).toString() }
+                .replace(Regex("""\D"""), "")
+                .toIntOrNull() ?: 720
+            result.add(src to size)
+        }
+        return result
+    }
+
+    suspend fun extractVideoLinks(
+        episodeUrl: String,
+        sourceName: String,
+        labelPrefix: String,
+        cfKiller: CloudflareKiller,
+        callback: (ExtractorLink) -> Unit
+    ): Boolean {
+        val uri = URI(episodeUrl)
+        val baseUrl = "${uri.scheme}://${uri.host}"
+
+        val headers = mapOf(
+            "Referer" to "$baseUrl/",
+            "User-Agent" to USER_AGENT
+        )
+
+        val response = app.get(
+            url = episodeUrl,
+            headers = headers,
+            interceptor = cfKiller
+        )
+        val html = response.text
+        val doc = response.document
+
+        var foundAny = false
+
+        // 1. Caminho principal: blogger_token -> admin-ajax.php (decode_blogger_video)
+        val token = extractBloggerToken(html)
+        if (!token.isNullOrBlank()) {
+            val ajaxResp = try {
+                app.post(
+                    url = "$baseUrl/wp-admin/admin-ajax.php",
+                    headers = headers + mapOf(
+                        "Referer" to episodeUrl,
+                        "X-Requested-With" to "XMLHttpRequest"
+                    ),
+                    data = mapOf(
+                        "action" to "decode_blogger_video",
+                        "token" to token
+                    ),
+                    interceptor = cfKiller
+                ).text
+            } catch (_: Exception) {
+                ""
+            }
+
+            if (ajaxResp.isNotBlank()) {
+                val sources = parsePlaySources(ajaxResp)
+                val hdSource = sources.firstOrNull { it.second == 720 } ?: sources.firstOrNull()
+                if (hdSource != null) {
+                    val (videoUrl, size) = hdSource
+                    val quality = if (size >= 720) Qualities.P720.value else Qualities.Unknown.value
+                    callback(
+                        newExtractorLink(
+                            source = sourceName,
+                            name = "$labelPrefix HD",
+                            url = videoUrl,
+                            isM3u8 = videoUrl.contains(".m3u8", ignoreCase = true)
+                        ) {
+                            this.referer = "$baseUrl/"
+                            this.quality = quality
+                        }
+                    )
+                    foundAny = true
+                }
+            }
+        }
+
+        // 2. Fallback: data-blogger-url-encrypted (Player HD)
+        if (!foundAny) {
+            val encrypted = doc.selectFirst("[data-blogger-url-encrypted]")
+                ?.attr("data-blogger-url-encrypted")
+                .orEmpty()
+            val decryptedUrl = decryptBloggerUrl(encrypted)
+            if (!decryptedUrl.isNullOrBlank()) {
+                callback(
+                    newExtractorLink(
+                        source = sourceName,
+                        name = "$labelPrefix HD (Embed)",
+                        url = decryptedUrl,
+                        isM3u8 = false
+                    ) {
+                        this.referer = episodeUrl
+                        this.quality = Qualities.P720.value
+                    }
+                )
+                foundAny = true
+            }
+        }
+
+        // 3. Fallback extra: iframe direto se existir
+        if (!foundAny) {
+            val iframeSrc = doc.select("iframe[src]")
+                .map { it.attr("abs:src").ifBlank { it.attr("src") } }
+                .firstOrNull { it.isNotBlank() && !it.contains("google") && !it.contains("facebook") }
+
+            if (!iframeSrc.isNullOrBlank()) {
+                callback(
+                    newExtractorLink(
+                        source = sourceName,
+                        name = "$labelPrefix HD (Iframe)",
+                        url = iframeSrc,
+                        isM3u8 = iframeSrc.contains(".m3u8", ignoreCase = true)
+                    ) {
+                        this.referer = episodeUrl
+                        this.quality = Qualities.P720.value
+                    }
+                )
+                foundAny = true
+            }
+        }
+
+        return foundAny
     }
 }
