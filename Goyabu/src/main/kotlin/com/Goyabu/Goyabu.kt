@@ -29,13 +29,13 @@ class Goyabu(override var mainUrl: String = "https://goyabu.io") : MainAPI() {
     )
 
     private fun isValidAnimeUrl(href: String): Boolean {
-        val clean = href.substringBefore("?").substringBefore("#").trimEnd(&#x27;/&#x27;)
+        val clean = href.substringBefore("?").substringBefore("#").trimEnd('/')
         return clean.contains("/anime/") && !clean.endsWith("/anime")
     }
 
     private fun extractPoster(root: Element): String? {
         root.selectFirst(".coverImg")?.attr("style")?.let { style ->
-            Regex("""url\([&#x27;"]?([^&#x27;"()]+)[&#x27;"]?\)""")
+            Regex("""url\(['"]?([^'"()]+)['"]?\)""")
                 .find(style)?.groupValues?.getOrNull(1)
                 ?.takeIf { it.isNotBlank() && !it.startsWith("data:") }
                 ?.let { return fixUrl(it) }
@@ -58,7 +58,7 @@ class Goyabu(override var mainUrl: String = "https://goyabu.io") : MainAPI() {
         val linkEl = if (el.tagName() == "a" && isValidAnimeUrl(el.attr("href"))) {
             el
         } else {
-            el.select("a[href*=&#x27;/anime/&#x27;]").firstOrNull { isValidAnimeUrl(it.attr("href")) }
+            el.select("a[href*='/anime/']").firstOrNull { isValidAnimeUrl(it.attr("href")) }
                 ?: el.selectFirst("a[href]") ?: return null
         }
 
@@ -94,7 +94,7 @@ class Goyabu(override var mainUrl: String = "https://goyabu.io") : MainAPI() {
             .distinctBy { it.url }
         if (primary.isNotEmpty()) return primary
 
-        return doc.select("a[href*=&#x27;/anime/&#x27;]")
+        return doc.select("a[href*='/anime/']")
             .filter { isValidAnimeUrl(it.attr("href")) }
             .mapNotNull { a -> parseSearchCard(a) }
             .distinctBy { it.url }
@@ -133,10 +133,10 @@ class Goyabu(override var mainUrl: String = "https://goyabu.io") : MainAPI() {
             val c = scriptContent[i]
             when {
                 escapeNext -> escapeNext = false
-                c == &#x27;\\&#x27; -> escapeNext = true
-                c == &#x27;"&#x27; -> inString = !inString
-                !inString && c == &#x27;[&#x27; -> depth++
-                !inString && c == &#x27;]&#x27; -> {
+                c == '\\' -> escapeNext = true
+                c == '"' -> inString = !inString
+                !inString && c == '[' -> depth++
+                !inString && c == ']' -> {
                     depth--
                     if (depth == 0) return scriptContent.substring(contentStart, i)
                 }
@@ -158,19 +158,19 @@ class Goyabu(override var mainUrl: String = "https://goyabu.io") : MainAPI() {
                     current.append(c)
                     escapeNext = false
                 }
-                c == &#x27;\\&#x27; -> {
+                c == '\\' -> {
                     current.append(c)
                     escapeNext = true
                 }
-                c == &#x27;"&#x27; -> {
+                c == '"' -> {
                     current.append(c)
                     inString = !inString
                 }
-                !inString && c == &#x27;{&#x27; -> {
+                !inString && c == '{' -> {
                     if (depth == 0) current = StringBuilder("{") else current.append(c)
                     depth++
                 }
-                !inString && c == &#x27;}&#x27; -> {
+                !inString && c == '}' -> {
                     depth--
                     current.append(c)
                     if (depth == 0) objects.add(current.toString())
@@ -252,9 +252,9 @@ class Goyabu(override var mainUrl: String = "https://goyabu.io") : MainAPI() {
     private fun extractAnimeId(doc: Document): String? {
         val htmlText = doc.html()
         return Regex("""animePostId\s*=\s*(\d+)""").find(htmlText)?.groupValues?.getOrNull(1)
-            ?: Regex("""anime_id["&#x27;]?\s*[:=]\s*["&#x27;]?(\d+)""").find(htmlText)?.groupValues?.getOrNull(1)
+            ?: Regex("""anime_id["']?\s*[:=]\s*["']?(\d+)""").find(htmlText)?.groupValues?.getOrNull(1)
             ?: Regex("""[?&]p=(\d+)""").find(
-                doc.selectFirst("link[rel=&#x27;shortlink&#x27;]")?.attr("href").orEmpty()
+                doc.selectFirst("link[rel='shortlink']")?.attr("href").orEmpty()
             )?.groupValues?.getOrNull(1)
     }
 
@@ -268,16 +268,16 @@ class Goyabu(override var mainUrl: String = "https://goyabu.io") : MainAPI() {
 
         val rawTitle = doc.selectFirst("h1.text-hidden, h1, .headTitle, .title-post")?.text().orEmpty()
         val title = rawTitle.trim().ifBlank { "Anime" }
-        val ogImg = doc.selectFirst("meta[property=&#x27;og:image&#x27;]")?.attr("content").orEmpty()
+        val ogImg = doc.selectFirst("meta[property='og:image']")?.attr("content").orEmpty()
         val poster = ogImg.takeIf { it.isNotBlank() }?.let { fixUrl(it) } ?: extractPoster(doc)
 
         val rawPlot = doc.selectFirst(".streamer-sinopse .sinopse-full, .streamer-sinopse .sinopse-short")
             ?.text()?.ifBlank { null }
-            ?: doc.selectFirst("meta[name=&#x27;description&#x27;]")?.attr("content")
+            ?: doc.selectFirst("meta[name='description']")?.attr("content")
             ?: doc.selectFirst(".streamer-sinopse, .sinopse, .wp-content p")?.text()
         val plot = rawPlot?.trim()
 
-        val tags = doc.select(".streamer-categories a, a[href*=&#x27;/generos/&#x27;], a[href*=&#x27;/genero/&#x27;]")
+        val tags = doc.select(".streamer-categories a, a[href*='/generos/'], a[href*='/genero/']")
             .map { it.text().trim() }
             .filter { it.isNotBlank() }
             .distinct()
@@ -356,13 +356,13 @@ class Goyabu(override var mainUrl: String = "https://goyabu.io") : MainAPI() {
         val bloggerHost = "https://www.blogger.com"
         val bloggerPath = "/video.g?token="
 
-        Regex("""https?://(?:www\.)?blogger\.com/video\.g\?token=[A-Za-z0-9_\-\.]+""")
-            .find(pageHtml)?.value?.let { return it.replace("&amp;", "&") }
+        Regex("""https?://(?:www\.)?blogger\.com/video\.g\?token=[A-Za-z0-9_\-.]+""")
+            .find(pageHtml)?.value?.let { return it }
 
-        val tokenMatch = Regex("""blogger_token["&#x27;]?\s*[:=]\s*["&#x27;]([A-Za-z0-9_\-\.]+)["&#x27;]""")
+        val tokenMatch = Regex("""blogger_token["']?\s*[:=]\s*["']([A-Za-z0-9_\-.]+)["']""")
             .find(pageHtml)?.groupValues?.getOrNull(1)
         if (!tokenMatch.isNullOrBlank()) {
-            return "$bloggerHost$bloggerPath$tokenMatch"
+            return bloggerHost + bloggerPath + tokenMatch
         }
 
         val encrypted = doc.selectFirst("[data-blogger-url-encrypted]")
