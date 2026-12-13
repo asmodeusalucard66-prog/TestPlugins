@@ -11,10 +11,11 @@ import org.json.JSONObject
 object GoyabuExtractor {
 
     private const val BLOGGER_HOST = "https://www.blogger.com"
+    private const val SYNC_UA =
+        "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
-    // Apenas itags MP4 com áudio e vídeo muxados (evita travamento de buffer no ExoPlayer)
+    // Apenas itags MP4 muxados (vídeo + áudio)
     private val muxedMp4Itags = mapOf(
-        37 to 1080,
         22 to 720,
         59 to 480,
         35 to 480,
@@ -22,14 +23,19 @@ object GoyabuExtractor {
         34 to 360
     )
 
-    private fun cleanGoogleUrl(raw: String): String {
-        return raw
-            .replace("\\u003d", "=")
-            .replace("\\u0026", "&")
-            .replace("\\/", "/")
-            .replace("\\&", "&")
-            .replace("\\\\", "")
-            .trimEnd(',', ']', '}', '"', '\'')
+    private fun decodeEscapes(raw: String): String {
+        var s = raw
+        repeat(3) {
+            s = s.replace("\\u003d", "=")
+                .replace("\\u003D", "=")
+                .replace("\\u0026", "&")
+                .replace("\\u002F", "/")
+                .replace("\\u002f", "/")
+                .replace("\\/", "/")
+                .replace("\\&", "&")
+                .replace("&", "&")
+        }
+        return s.replace("\\", "").trim()
     }
 
     private fun qualityFromHeight(height: Int): Int = when {
@@ -42,55 +48,40 @@ object GoyabuExtractor {
     }
 
     private fun parseStreamsFromPayload(rawPayload: String): List<Pair<String, Int>> {
-        val text = cleanGoogleUrl(rawPayload)
         val found = linkedMapOf<String, Int>()
 
-        // 1. Tenta extrair o array JSON streamingData.formats (muxado com áudio)
-        val formatsMatch = Regex(""""formats"\s*:\s*(\[[\s\S]*?\])""").find(text)
-        if (formatsMatch != null) {
-            try {
-                val arr = JSONArray(formatsMatch.groupValues[1])
-                for (i in 0 until arr.length()) {
-                    val obj = arr.optJSONObject(i) ?: continue
-                    val url = cleanGoogleUrl(obj.optString("url").trim())
-                    if (!url.contains("googlevideo.com") || url.contains("sabr=1")) continue
-
-                    val mime = obj.optString("mimeType")
-                    if (mime.isNotBlank() && !mime.contains("mp4", ignoreCase = true)) continue
-
-                    val height = obj.optInt("height", 0)
-                    val label = obj.optString("qualityLabel").replace(Regex("""\D"""), "").toIntOrNull() ?: 0
-                    val itag = obj.optInt("itag", 0)
-                    val quality = when {
-                        height > 0 -> height
-                        label > 0 -> label
-                        muxedMp4Itags.containsKey(itag) -> muxedMp4Itags[itag] ?: 360
-                        else -> 360
-                    }
-                    found[url] = quality
-                }
-            } catch (_: Exception) {
-            }
-        }
-
-        // 2. Varredura direta de URLs videoplayback filtrando exclusivamente itags MP4 muxados
-        val pbRegex = Regex("""https?://[A-Za-z0-9.\-]*googlevideo\.com/videoplayback[^\s"'<>\\]+""")
-        for (match in pbRegex.findAll(text)) {
-            val cleanUrl = cleanGoogleUrl(match.value)
-            if (cleanUrl.contains("sabr=1")) continue
+        // 1. Extrai diretamente as strings completas entre aspas que contenham videoplayback (preserva 100% do sig=)
+        val quotedUrlRegex = Regex("""https?:\\?/\\?/[^"'\s]+?googlevideo\.com\\?/videoplayback[^"'\s]+""")
+        for (match in quotedUrlRegex.findAll(rawPayload)) {
+            val cleanUrl = decodeEscapes(match.value)
+            if (!cleanUrl.startsWith("http") || cleanUrl.contains("sabr=1")) continue
 
             val itag = Regex("""[?&]itag=(\d+)""").find(cleanUrl)?.groupValues?.getOrNull(1)?.toIntOrNull()
-            val isMp4Mime = cleanUrl.contains("mime=video/mp4", ignoreCase = true) ||
-                cleanUrl.contains("mime%3Dvideo%2Fmp4", ignoreCase = true)
-
             if (itag != null && muxedMp4Itags.containsKey(itag)) {
                 val quality = muxedMp4Itags[itag] ?: 360
                 if (!found.containsKey(cleanUrl)) {
                     found[cleanUrl] = quality
                 }
-            } else if (isMp4Mime && !cleanUrl.contains("source=yt_otf")) {
-                if (!found.containsKey(cleanUrl)) {
-                    found[cleanUrl] = 720
+            }
+        }
+
+        // 2. Fallback via JSON streamingData.formats
+        if (found.isEmpty()) {
+            val unescapedPayload = decodeEscapes(rawPayload)
+            val formatsMatch = Regex(""""formats"\s*:\s*(\[[\s\S]*?\])""").find(unescapedPayload)
+            if (formatsMatch != null) {
+                try {
+                    val arr = JSONArray(formatsMatch.groupValues[1])
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val url = decodeEscapes(obj.optString("url"))
+                        if (!url.contains("googlevideo.com") || url.contains("sabr=1")) continue
+                        val itag = obj.optInt("itag", 0)
+                        if (itag != 0 && !muxedMp4Itags.containsKey(itag)) continue
+                        val quality = muxedMp4Itags[itag] ?: 360
+                        found[url] = quality
+                    }
+                } catch (_: Exception) {
                 }
             }
         }
@@ -111,11 +102,16 @@ object GoyabuExtractor {
             .find(bloggerPlayerUrl)?.groupValues?.getOrNull(1)
             ?: return false
 
+        val reqHeaders = mapOf(
+            "Referer" to episodeUrl,
+            "User-Agent" to SYNC_UA
+        )
+
         val videoPageUrl = "$BLOGGER_HOST/video.g?token=$token"
         val bloggerHtml = try {
             app.get(
                 url = videoPageUrl,
-                headers = mapOf("Referer" to episodeUrl)
+                headers = reqHeaders
             ).text
         } catch (_: Exception) {
             ""
@@ -123,7 +119,6 @@ object GoyabuExtractor {
 
         var streams = parseStreamsFromPayload(bloggerHtml)
 
-        // Fallback via RPC batchexecute se o HTML inicial não trouxer streamingData
         if (streams.isEmpty()) {
             val fSid = Regex(""""FdrFJe":"([^"]+)"""").find(bloggerHtml)?.groupValues?.getOrNull(1)
                 ?: "5934790836545119382"
@@ -141,6 +136,7 @@ object GoyabuExtractor {
                         "Content-Type" to "application/x-www-form-urlencoded;charset=UTF-8",
                         "Origin" to BLOGGER_HOST,
                         "Referer" to "$BLOGGER_HOST/",
+                        "User-Agent" to SYNC_UA,
                         "X-Same-Domain" to "1"
                     ),
                     data = mapOf(
@@ -158,13 +154,14 @@ object GoyabuExtractor {
 
         if (streams.isEmpty()) return false
 
+        // Sem Origin header para não acionar bloqueio CORS em Range requests do ExoPlayer
         val playbackHeaders = mapOf(
-            "Referer" to "$BLOGGER_HOST/",
-            "Origin" to BLOGGER_HOST
+            "User-Agent" to SYNC_UA,
+            "Referer" to "$BLOGGER_HOST/"
         )
 
         var emittedAny = false
-        for ((streamUrl, q) in streams.distinctBy { it.second }.take(3)) {
+        for ((streamUrl, q) in streams.distinctBy { it.second }) {
             val qLabel = if (q > 0) " ${q}p" else ""
             callback(
                 newExtractorLink(
@@ -235,7 +232,10 @@ object GoyabuExtractor {
                     ) {
                         this.referer = episodeUrl
                         this.quality = qualityFromHeight(size)
-                        this.headers = mapOf("Referer" to episodeUrl)
+                        this.headers = mapOf(
+                            "User-Agent" to SYNC_UA,
+                            "Referer" to episodeUrl
+                        )
                     }
                 )
                 emittedAny = true
@@ -268,7 +268,10 @@ object GoyabuExtractor {
             ) {
                 this.referer = episodeUrl
                 this.quality = Qualities.P720.value
-                this.headers = mapOf("Referer" to episodeUrl)
+                this.headers = mapOf(
+                    "User-Agent" to SYNC_UA,
+                    "Referer" to episodeUrl
+                )
             }
         )
         return true
