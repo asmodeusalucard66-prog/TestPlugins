@@ -1,16 +1,30 @@
 package com.Goyabu
 
+import android.annotation.SuppressLint
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.util.Base64
+import android.webkit.CookieManager
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.network.CloudflareKiller
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream3.utils.newExtractorLink
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLDecoder
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.resume
 
 object GoyabuExtractor {
     private const val MOBILE_UA =
@@ -27,7 +41,6 @@ object GoyabuExtractor {
         13 to Qualities.P144.value
     )
 
-    // Prioriza MP4 (37/22/18) antes de FLV/3GP (59/35/34/5/13)
     private val itagPriority = listOf(37, 22, 18, 59, 35, 34, 5, 13)
 
     data class StreamCandidate(
@@ -58,6 +71,7 @@ object GoyabuExtractor {
             .trim('"', '\'', ',', ']', '}')
     }
 
+    // Ordem confirmada no Goyabu: Base64 decode primeiro, reversed() depois
     fun decryptBloggerUrl(encrypted: String?): String? {
         if (encrypted.isNullOrBlank()) return null
         return try {
@@ -90,9 +104,12 @@ object GoyabuExtractor {
                 }
             }
 
-        Regex("""data-blogger-url-encrypted="([^"]+)"""")
-            .findAll(html)
-            .forEach { m ->
+        val encRegexes = listOf(
+            """data-blogger-url-encrypted="([^"]+)"""".toRegex(),
+            """"url_encrypted"\s*:\s*"([^"]+)"""".toRegex()
+        )
+        for (regex in encRegexes) {
+            regex.findAll(html).forEach { m ->
                 val decrypted = decryptBloggerUrl(m.groupValues[1]) ?: return@forEach
                 val tok = tokenRegex.find(decrypted)?.groupValues?.getOrNull(1)
                 val fullUrl = when {
@@ -104,6 +121,7 @@ object GoyabuExtractor {
                     found.putIfAbsent(fullUrl, tok)
                 }
             }
+        }
 
         return found.entries.map { it.key to it.value }
     }
@@ -159,11 +177,97 @@ object GoyabuExtractor {
         }
     }
 
+    private fun isTargetMediaUrl(url: String): Boolean {
+        if (url.isBlank()) return false
+        val isPlayback = url.contains(".googlevideo.com/videoplayback", ignoreCase = true) &&
+            !url.contains("sabr=1", ignoreCase = true)
+        val isDirectStream = Regex("""(?:\.mp4|\.m3u8)(?:$|[?#])""", RegexOption.IGNORE_CASE)
+            .containsMatchIn(url)
+        val isNoise = Regex(
+            """(?:doubleclick|googlesyndication|adservice|analytics|21wiz|dtscout|llvpn|favicon|logo|avatar|sprite)""",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(url)
+        return !isNoise && (isPlayback || isDirectStream)
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private suspend fun captureVideoPlaybackViaWebView(
+        targetUrl: String,
+        refererUrl: String,
+        context: Context? = null,
+        timeoutMs: Long = 18_000L
+    ): String? {
+        val ctx = context ?: return null
+        return withTimeoutOrNull(timeoutMs) {
+            suspendCancellableCoroutine { cont ->
+                val mainHandler = Handler(Looper.getMainLooper())
+                val finished = AtomicBoolean(false)
+                var webView: WebView? = null
+
+                fun finishOnce(result: String?) {
+                    if (!finished.compareAndSet(false, true)) return
+                    mainHandler.post {
+                        try {
+                            webView?.stopLoading()
+                            webView?.destroy()
+                        } catch (_: Exception) {
+                        }
+                        if (cont.isActive) cont.resume(result)
+                    }
+                }
+
+                cont.invokeOnCancellation {
+                    finishOnce(null)
+                }
+
+                mainHandler.post {
+                    try {
+                        val wv = WebView(ctx).apply {
+                            webView = this
+                            settings.javaScriptEnabled = true
+                            settings.domStorageEnabled = true
+                            settings.mediaPlaybackRequiresUserGesture = false
+                            settings.userAgentString = MOBILE_UA
+                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                            CookieManager.getInstance().setAcceptCookie(true)
+                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldInterceptRequest(
+                                    view: WebView?,
+                                    request: WebResourceRequest?
+                                ): WebResourceResponse? {
+                                    val url = request?.url?.toString().orEmpty()
+                                    if (isTargetMediaUrl(url)) {
+                                        finishOnce(url)
+                                    }
+                                    return super.shouldInterceptRequest(view, request)
+                                }
+
+                                override fun onLoadResource(view: WebView?, url: String?) {
+                                    val u = url.orEmpty()
+                                    if (isTargetMediaUrl(u)) {
+                                        finishOnce(u)
+                                    }
+                                    super.onLoadResource(view, url)
+                                }
+                            }
+                        }
+                        wv.loadUrl(targetUrl, mapOf("Referer" to refererUrl))
+                    } catch (_: Exception) {
+                        finishOnce(null)
+                    }
+                }
+            }
+        }
+    }
+
     suspend fun extractVideoLinks(
         episodeUrl: String,
         sourceName: String = "Goyabu",
         labelPrefix: String = "Goyabu",
         cfKiller: CloudflareKiller = CloudflareKiller(),
+        context: Context? = null,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
         val episodeHtml = try {
@@ -176,7 +280,7 @@ object GoyabuExtractor {
                 interceptor = cfKiller
             ).text
         } catch (_: Exception) {
-            return false
+            ""
         }
 
         val bloggerHeaders = mapOf(
@@ -323,7 +427,35 @@ object GoyabuExtractor {
                             }
                         )
                         emittedAny = true
+                        foundForTarget = true
                     }
+                }
+            }
+
+            // Fallback via WebView se o Blogger gerar o videoplayback apenas em runtime JS
+            if (!foundForTarget && context != null) {
+                val captured = captureVideoPlaybackViaWebView(
+                    targetUrl = bloggerUrl,
+                    refererUrl = episodeUrl,
+                    context = context
+                )
+                if (!captured.isNullOrBlank() && emittedUrls.add(captured)) {
+                    val isM3u8 = captured.contains(".m3u8", ignoreCase = true)
+                    val itag = Regex("""[?&]itag=(\d+)""")
+                        .find(captured)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 18
+                    callback(
+                        newExtractorLink(
+                            source = sourceName,
+                            name = "$labelPrefix Blogger",
+                            url = captured,
+                            type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+                        ) {
+                            this.quality = if (isM3u8) detectQualityFromUrl(captured) else (itagQualityMap[itag] ?: Qualities.Unknown.value)
+                            this.referer = "https://youtube.googleapis.com/"
+                            this.headers = bloggerHeaders
+                        }
+                    )
+                    emittedAny = true
                 }
             }
         }
@@ -404,6 +536,33 @@ object GoyabuExtractor {
                     )
                     emittedAny = true
                 }
+            }
+        }
+
+        // 3. Último fallback: se o app.get do episódio não pegou alvos (ex.: Cloudflare/JS), abre episodeUrl no WebView
+        if (!emittedAny && context != null) {
+            val captured = captureVideoPlaybackViaWebView(
+                targetUrl = episodeUrl,
+                refererUrl = "https://goyabu.io/",
+                context = context
+            )
+            if (!captured.isNullOrBlank() && emittedUrls.add(captured)) {
+                val isM3u8 = captured.contains(".m3u8", ignoreCase = true)
+                val itag = Regex("""[?&]itag=(\d+)""")
+                    .find(captured)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 18
+                callback(
+                    newExtractorLink(
+                        source = sourceName,
+                        name = "$labelPrefix Web",
+                        url = captured,
+                        type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+                    ) {
+                        this.quality = if (isM3u8) detectQualityFromUrl(captured) else (itagQualityMap[itag] ?: Qualities.Unknown.value)
+                        this.referer = "https://youtube.googleapis.com/"
+                        this.headers = bloggerHeaders
+                    }
+                )
+                emittedAny = true
             }
         }
 
