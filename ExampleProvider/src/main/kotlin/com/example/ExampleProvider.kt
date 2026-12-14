@@ -129,7 +129,6 @@ class ExampleProvider : MainAPI() {
         val url = normalizeToActiveHost(path, activeBase) ?: "$activeBase$path"
         val doc = app.get(
             url = url,
-            headers = baseHeaders("$activeBase/"),
             interceptor = cfKiller
         ).document
 
@@ -150,7 +149,6 @@ class ExampleProvider : MainAPI() {
 
         val doc = app.get(
             url = url,
-            headers = baseHeaders("$activeBase/"),
             interceptor = cfKiller
         ).document
 
@@ -211,7 +209,6 @@ class ExampleProvider : MainAPI() {
 
             val resp = app.get(
                 url = cleanUrl,
-                headers = baseHeaders("$activeBase/"),
                 interceptor = cfKiller
             )
             val html = resp.text
