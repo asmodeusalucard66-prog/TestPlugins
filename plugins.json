@@ -41,10 +41,10 @@
     },
     {
         "iconUrl": "https://upload.wikimedia.org/wikipedia/commons/2/2f/Korduene_Logo.png",
-        "fileHash": "sha256-9924682a69cf5d44fc7ebdfd3d5a6a15b7c1d67bea8427ce97d7d2554f26c214",
+        "fileHash": "sha256-adb739001b3429a223265545c36214b53549c8f0438336ac483ba8cd467839c8",
         "apiVersion": 1,
         "repositoryUrl": "https://github.com/asmodeusalucard66-prog/TestPlugins",
-        "fileSize": 37542,
+        "fileSize": 37502,
         "status": 1,
         "language": "en",
         "authors": [
