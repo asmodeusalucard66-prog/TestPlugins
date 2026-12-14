@@ -18,7 +18,7 @@ class Goyabu(override var mainUrl: String = "https://goyabu.io") : MainAPI() {
 
     private val cfKiller = CloudflareKiller()
 
-    private fun headersFor(referer: String = "$mainUrl/"): Map<String, String> = mapOf(
+    private fun headersFor(referer: String = "$mainUrl/"): Map = mapOf(
         "Referer" to referer
     )
 
@@ -328,7 +328,7 @@ class Goyabu(override var mainUrl: String = "https://goyabu.io") : MainAPI() {
         }
     }
 
-    private suspend fun resolveAllPlayerUrls(episodeUrl: String): List<Pair<String, String>> {
+    private suspend fun resolveAllPlayerUrls(episodeUrl: String): List> {
         val response = try {
             app.get(
                 url = episodeUrl,
@@ -341,7 +341,7 @@ class Goyabu(override var mainUrl: String = "https://goyabu.io") : MainAPI() {
 
         val pageHtml = response.text
         val doc = response.document
-        val players = linkedMapOf<String, String>()
+        val players = linkedMapOf()
         val bloggerHost = "https://www.blogger.com"
         val bloggerPath = "/video.g?token="
 
