@@ -20,28 +20,54 @@ class ExampleProvider : MainAPI() {
     )
 
     private val cfKiller = CloudflareKiller()
+    private val mobileUa = "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Mobile Safari/537.36"
 
-    private fun activeHost(): String {
-        val base = mainUrl.trimEnd('/')
-        return if (base.startsWith("http") && !base.contains("://www.")) {
-            base.replace("://", "://www.")
-        } else {
-            base
-        }
-    }
+    @Volatile
+    private var resolvedBaseUrl: String? = null
 
     private fun baseHeaders(referer: String? = null): Map<String, String> {
-        val currentBase = activeHost()
+        val currentBase = (resolvedBaseUrl ?: mainUrl).trimEnd('/')
         val ref = referer ?: "$currentBase/"
         val origin = Regex("""^(https?://[^/]+)""").find(ref)?.groupValues?.getOrNull(1) ?: currentBase
         return mapOf(
+            "User-Agent" to mobileUa,
             "Referer" to ref,
             "Origin" to origin,
             "Accept-Language" to "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7"
         )
     }
 
-    private fun normalizeToActiveHost(rawUrl: String?, activeBase: String = activeHost()): String? {
+    private suspend fun getActiveBaseUrl(): String {
+        resolvedBaseUrl?.let { return it }
+        val configured = mainUrl.trimEnd('/')
+        val candidates = linkedSetOf(
+            configured,
+            if (configured.contains("://www.")) configured.replace("://www.", "://") else configured.replace("://", "://www.")
+        )
+        for (candidate in candidates) {
+            try {
+                val resp = app.get(
+                    url = "$candidate/",
+                    headers = mapOf("User-Agent" to mobileUa),
+                    interceptor = cfKiller,
+                    allowRedirects = true
+                )
+                val finalOrigin = Regex("""^(https?://[^/]+)""")
+                    .find(resp.url.ifBlank { candidate })
+                    ?.groupValues?.getOrNull(1)
+                if (!finalOrigin.isNullOrBlank() && resp.code in 200..399) {
+                    resolvedBaseUrl = finalOrigin
+                    mainUrl = finalOrigin
+                    return finalOrigin
+                }
+            } catch (_: Exception) {
+            }
+        }
+        resolvedBaseUrl = configured
+        return configured
+    }
+
+    private fun normalizeToActiveHost(rawUrl: String?, activeBase: String): String? {
         if (rawUrl.isNullOrBlank()) return null
         val trimmed = rawUrl.trim()
         if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
@@ -120,7 +146,7 @@ class ExampleProvider : MainAPI() {
         page: Int,
         request: MainPageRequest
     ): HomePageResponse {
-        val activeBase = activeHost()
+        val activeBase = getActiveBaseUrl()
         val path = if (page > 1 && request.data.contains("-1-")) {
             request.data.replace("-1-", "-$page-")
         } else {
@@ -129,6 +155,7 @@ class ExampleProvider : MainAPI() {
         val url = normalizeToActiveHost(path, activeBase) ?: "$activeBase$path"
         val doc = app.get(
             url = url,
+            headers = baseHeaders("$activeBase/"),
             interceptor = cfKiller
         ).document
 
@@ -143,12 +170,13 @@ class ExampleProvider : MainAPI() {
         val cleanQuery = query.trim()
         if (cleanQuery.isBlank()) return emptyList()
 
-        val activeBase = activeHost()
+        val activeBase = getActiveBaseUrl()
         val encoded = URLEncoder.encode(cleanQuery, "UTF-8")
         val url = "$activeBase/search.php?keywords=$encoded"
 
         val doc = app.get(
             url = url,
+            headers = baseHeaders("$activeBase/"),
             interceptor = cfKiller
         ).document
 
@@ -203,17 +231,17 @@ class ExampleProvider : MainAPI() {
     override suspend fun load(url: String): LoadResponse? {
         return try {
             if (isInvalidUrl(url)) return null
-            val activeBase = activeHost()
+            val activeBase = getActiveBaseUrl()
             val cleanUrl = normalizeToActiveHost(url, activeBase) ?: return null
             if (isInvalidUrl(cleanUrl)) return null
 
             val resp = app.get(
                 url = cleanUrl,
+                headers = baseHeaders("$activeBase/"),
                 interceptor = cfKiller
             )
             val html = resp.text
             val doc = resp.document
-
             val rawTitle: String = doc.selectFirst("h1[itemprop=name], .pm-video-heading h1, h1")?.text()?.trim()
                 ?.takeIf { it.isNotBlank() }
                 ?: doc.selectFirst("meta[property=og:title]")?.attr("content")
@@ -222,16 +250,13 @@ class ExampleProvider : MainAPI() {
                     ?.trim()
                     ?.takeIf { it.isNotBlank() }
                 ?: "Sem Título"
-
             val descContainer: Element? = doc.selectFirst("div[itemprop=description], div.pm-category-description, div.pm-video-description, #content")
             val descImgSrc: String? = descContainer?.selectFirst("p img, img")?.attr("src")
                 ?.takeIf { it.isNotBlank() && !it.startsWith("data:") }
             val ogImage: String? = doc.selectFirst("meta[property=og:image]")?.attr("content")
             val imgSrc: String? = doc.selectFirst(".pm-video-poster img, #video-wrapper img")?.attr("src")
                 ?.takeIf { it.isNotBlank() && !it.startsWith("data:") }
-
             val poster: String? = normalizeToActiveHost(descImgSrc ?: ogImage ?: imgSrc, activeBase)
-
             val descEl: Element? = doc.selectFirst("div.pm-video-description, div[itemprop=description], meta[name=description]")
             val plot: String? = if (descEl == null) {
                 null
@@ -240,16 +265,12 @@ class ExampleProvider : MainAPI() {
             } else {
                 descEl.text().trim()
             }
-
             val episodes = mutableListOf<Episode>()
-
             if (descContainer != null) {
                 var currentSeason = 1
                 var epCounter = 0
-
                 for (el in descContainer.allElements) {
                     if (el == descContainer) continue
-
                     if (el.children().isEmpty() || el.tagName() in setOf("p", "strong", "b", "span", "h2", "h3", "h4")) {
                         val ownOrText = el.ownText().ifBlank { el.text() }.trim()
                         val seasonMatch = Regex("""^(\d+)[ªa°]?\s*Temporada""", RegexOption.IGNORE_CASE)
@@ -270,25 +291,21 @@ class ExampleProvider : MainAPI() {
                         val epUrl = normalizeToActiveHost(rawHref, activeBase) ?: continue
                         if (epUrl == cleanUrl || epUrl.contains("lista-de-episodios", ignoreCase = true)) continue
                         if (!epUrl.endsWith(".html", ignoreCase = true) && !epUrl.contains("episodio", ignoreCase = true)) continue
-
                         epCounter++
                         val epNumFromHref = Regex("""episodio-(\d+)""", RegexOption.IGNORE_CASE)
                             .find(rawHref)?.groupValues?.getOrNull(1)?.toIntOrNull()
                         val epNumFromText = Regex("""Epis[oó]dio\s*(\d+)""", RegexOption.IGNORE_CASE)
                             .find(el.text())?.groupValues?.getOrNull(1)?.toIntOrNull()
-
                         val epNum = epNumFromHref ?: epNumFromText ?: epCounter
                         val epTitleSuffix = el.parent()?.ownText()
                             ?.substringAfter("-")
                             ?.trim()
                             ?.takeIf { it.length in 2..80 }
-
                         val epLabel = if (epTitleSuffix != null) {
                             "Episódio ${epNum.toString().padStart(2, '0')} - $epTitleSuffix"
                         } else {
                             "Episódio ${epNum.toString().padStart(2, '0')}"
                         }
-
                         episodes.add(
                             newEpisode(epUrl) {
                                 this.name = epLabel
@@ -302,7 +319,7 @@ class ExampleProvider : MainAPI() {
             }
 
             if (episodes.isEmpty()) {
-                val epsJsonMatch = Regex("""eps\s*=\s*\{([^}]+)\}""").find(html)?.groupValues?.getOrNull(1)
+                val epsJsonMatch = Regex("""eps\s*=\s*{([^}]+)}""").find(html)?.groupValues?.getOrNull(1)
                 if (!epsJsonMatch.isNullOrBlank()) {
                     val epEntryRegex = Regex(""""(\d+)-(\d+)"\s*:\s*"([^"]+)"""")
                     val parsedEps = epEntryRegex.findAll(epsJsonMatch).mapNotNull { m ->
@@ -312,7 +329,6 @@ class ExampleProvider : MainAPI() {
                             ?: return@mapNotNull null
                         Triple(s, e, epHref)
                     }.sortedWith(compareBy({ it.first }, { it.second })).toList()
-
                     for ((s, e, epHref) in parsedEps) {
                         episodes.add(
                             newEpisode(epHref) {
@@ -327,7 +343,6 @@ class ExampleProvider : MainAPI() {
             }
 
             val uniqueEpisodes = episodes.distinctBy { it.data }
-
             if (uniqueEpisodes.isNotEmpty()) {
                 val seriesTitle = rawTitle
                     .substringBefore(" - Lista de Episódios")
@@ -335,7 +350,6 @@ class ExampleProvider : MainAPI() {
                     .substringBefore(" - Temporada")
                     .trim()
                     .ifBlank { rawTitle }
-
                 return newTvSeriesLoadResponse(seriesTitle, cleanUrl, TvType.TvSeries, uniqueEpisodes) {
                     this.posterUrl = poster
                     this.plot = plot
@@ -359,7 +373,7 @@ class ExampleProvider : MainAPI() {
     ): Boolean {
         return try {
             if (isInvalidUrl(data)) return false
-            val activeBase = activeHost()
+            val activeBase = getActiveBaseUrl()
             val pageUrl = normalizeToActiveHost(data, activeBase) ?: return false
 
             val pageResp = app.get(
@@ -398,6 +412,7 @@ class ExampleProvider : MainAPI() {
                         this.referer = referer
                         this.quality = Qualities.Unknown.value
                         this.headers = mapOf(
+                            "User-Agent" to mobileUa,
                             "Referer" to referer,
                             "Origin" to origin
                         )
@@ -445,6 +460,7 @@ class ExampleProvider : MainAPI() {
                         .mapNotNullTo(apiCandidates) { normalizeToActiveHost(it.value, activeBase) }
 
                     val playerHeaders = mapOf(
+                        "User-Agent" to mobileUa,
                         "Referer" to playerUrl,
                         "Origin" to activeBase,
                         "X-Requested-With" to "XMLHttpRequest"
