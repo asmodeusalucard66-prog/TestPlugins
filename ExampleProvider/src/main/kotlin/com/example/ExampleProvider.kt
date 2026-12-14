@@ -21,8 +21,17 @@ class ExampleProvider : MainAPI() {
 
     private val cfKiller = CloudflareKiller()
 
+    private fun activeHost(): String {
+        val base = mainUrl.trimEnd('/')
+        return if (base.startsWith("http") && !base.contains("://www.")) {
+            base.replace("://", "://www.")
+        } else {
+            base
+        }
+    }
+
     private fun baseHeaders(referer: String? = null): Map<String, String> {
-        val currentBase = mainUrl.trimEnd('/')
+        val currentBase = activeHost()
         val ref = referer ?: "$currentBase/"
         val origin = Regex("""^(https?://[^/]+)""").find(ref)?.groupValues?.getOrNull(1) ?: currentBase
         return mapOf(
@@ -32,7 +41,7 @@ class ExampleProvider : MainAPI() {
         )
     }
 
-    private fun normalizeToActiveHost(rawUrl: String?, activeBase: String = mainUrl.trimEnd('/')): String? {
+    private fun normalizeToActiveHost(rawUrl: String?, activeBase: String = activeHost()): String? {
         if (rawUrl.isNullOrBlank()) return null
         val trimmed = rawUrl.trim()
         if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
@@ -111,7 +120,7 @@ class ExampleProvider : MainAPI() {
         page: Int,
         request: MainPageRequest
     ): HomePageResponse {
-        val activeBase = mainUrl.trimEnd('/')
+        val activeBase = activeHost()
         val path = if (page > 1 && request.data.contains("-1-")) {
             request.data.replace("-1-", "-$page-")
         } else {
@@ -135,7 +144,7 @@ class ExampleProvider : MainAPI() {
         val cleanQuery = query.trim()
         if (cleanQuery.isBlank()) return emptyList()
 
-        val activeBase = mainUrl.trimEnd('/')
+        val activeBase = activeHost()
         val encoded = URLEncoder.encode(cleanQuery, "UTF-8")
         val url = "$activeBase/search.php?keywords=$encoded"
 
@@ -196,7 +205,7 @@ class ExampleProvider : MainAPI() {
     override suspend fun load(url: String): LoadResponse? {
         return try {
             if (isInvalidUrl(url)) return null
-            val activeBase = mainUrl.trimEnd('/')
+            val activeBase = activeHost()
             val cleanUrl = normalizeToActiveHost(url, activeBase) ?: return null
             if (isInvalidUrl(cleanUrl)) return null
 
@@ -353,7 +362,7 @@ class ExampleProvider : MainAPI() {
     ): Boolean {
         return try {
             if (isInvalidUrl(data)) return false
-            val activeBase = mainUrl.trimEnd('/')
+            val activeBase = activeHost()
             val pageUrl = normalizeToActiveHost(data, activeBase) ?: return false
 
             val pageResp = app.get(
