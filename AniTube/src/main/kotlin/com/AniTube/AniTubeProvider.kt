@@ -196,12 +196,11 @@ class AniTube : MainAPI() {
                     url = clean,
                     type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
                 ) {
-                    this.referer = referer
+                                        this.referer = referer
                     this.quality = Qualities.Unknown.value
                     this.headers = mapOf(
-                        "User-Agent" to browserUa,
-                        "Referer" to referer,
-                        "Origin" to origin
+                    "User-Agent" to browserUa,
+                    "Referer" to referer
                     )
                 }
             )
