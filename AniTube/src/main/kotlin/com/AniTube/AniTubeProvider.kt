@@ -6,7 +6,7 @@ import org.jsoup.nodes.Element
 import java.net.URLEncoder
 
 class AniTube : MainAPI() {
-    override var mainUrl = "https://www.anitube.zip"
+    override var mainUrl = "https://anitube.zip"
     override var name = "AniTube"
     override val hasMainPage = true
     override var lang = "pt-br"
@@ -15,6 +15,8 @@ class AniTube : MainAPI() {
         TvType.Anime,
         TvType.AnimeMovie
     )
+
+    private val browserUa = "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Mobile Safari/537.36"
 
     private fun normalizeUrl(raw: String?): String? {
         if (raw.isNullOrBlank()) return null
@@ -85,7 +87,7 @@ class AniTube : MainAPI() {
             "$mainUrl${request.data}"
         }
 
-        val doc = app.get(url).document
+        val doc = app.get(url, headers = mapOf("User-Agent" to browserUa)).document
         val items = doc.select(".ani_loop_item, .mItems .mItem, article, a[href*=/video/]")
             .mapNotNull { it.toAnimeCard() }
             .distinctBy { it.url }
@@ -97,7 +99,7 @@ class AniTube : MainAPI() {
         val clean = query.trim()
         if (clean.isBlank()) return emptyList()
         val encoded = URLEncoder.encode(clean, "UTF-8")
-        val doc = app.get("$mainUrl/?s=$encoded").document
+        val doc = app.get("$mainUrl/?s=$encoded", headers = mapOf("User-Agent" to browserUa)).document
 
         return doc.select(".ani_loop_item, .mItems .mItem, article, a[href*=/video/]")
             .mapNotNull { it.toAnimeCard() }
@@ -106,7 +108,7 @@ class AniTube : MainAPI() {
 
     override suspend fun load(url: String): LoadResponse? {
         val cleanUrl = normalizeUrl(url) ?: return null
-        val doc = app.get(cleanUrl).document
+        val doc = app.get(cleanUrl, headers = mapOf("User-Agent" to browserUa)).document
 
         val rawTitle = doc.selectFirst("h1.entry-title, h1, .mHeader h1")?.text()?.trim()
             ?.takeIf { it.isNotBlank() }
@@ -175,7 +177,7 @@ class AniTube : MainAPI() {
         callback: (ExtractorLink) -> Unit
     ): Boolean {
         val pageUrl = normalizeUrl(data) ?: return false
-        val doc = app.get(pageUrl).document
+        val doc = app.get(pageUrl, headers = mapOf("User-Agent" to browserUa)).document
 
         var found = false
         val seenStreams = mutableSetOf<String>()
@@ -197,6 +199,7 @@ class AniTube : MainAPI() {
                     this.referer = referer
                     this.quality = Qualities.Unknown.value
                     this.headers = mapOf(
+                        "User-Agent" to browserUa,
                         "Referer" to referer,
                         "Origin" to origin
                     )
@@ -213,10 +216,11 @@ class AniTube : MainAPI() {
             val label = if (isFhd) "Player FHD" else "Player 1"
 
             val iframeHeaders = mapOf(
+                "User-Agent" to browserUa,
                 "Referer" to "$mainUrl/",
                 "Sec-Fetch-Dest" to "iframe",
                 "Sec-Fetch-Mode" to "navigate",
-                "Sec-Fetch-Site" to if (iframeUrl.contains(mainUrl)) "same-origin" else "cross-site"
+                "Sec-Fetch-Site" to if (iframeUrl.contains("anitube.")) "same-origin" else "cross-site"
             )
 
             val iframeHtml = try {
@@ -228,14 +232,13 @@ class AniTube : MainAPI() {
             if (iframeHtml.isNotBlank()) {
                 for (m in mediaRegex.findAll(iframeHtml)) {
                     emitStream(m.value, iframeUrl, label)
-                }
-            }
 
-            if (!found) {
-                loadExtractor(iframeUrl, pageUrl, subtitleCallback, callback)
-            }
-        }
-
-        return found
-    }
+}
+}
+if (!found) {
+loadExtractor(iframeUrl, pageUrl, subtitleCallback, callback)
+}
+}
+return found
+}
 }
