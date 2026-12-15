@@ -83,10 +83,10 @@
     },
     {
         "iconUrl": "https://anitube.zip",
-        "fileHash": "sha256-73e8834806499ac837843146ccaa845d15dd0c03b4c1e55f898a8d702bfffc78",
+        "fileHash": "sha256-b885c39ea7a8d70bbf8a7b3ea0698eaf32151ddd8fa2b606c47868d8abb67f76",
         "apiVersion": 1,
         "repositoryUrl": "https://github.com/asmodeusalucard66-prog/TestPlugins",
-        "fileSize": 19330,
+        "fileSize": 19431,
         "status": 1,
         "language": "pt-br",
         "authors": [
