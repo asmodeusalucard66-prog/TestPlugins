@@ -1,5 +1,26 @@
 [
     {
+        "iconUrl": "https://animefire.one",
+        "fileHash": "sha256-0026e45d6545f55b1f64f395bd6c6f9acb7cb930e5127538915a0eb3adeb3403",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/asmodeusalucard66-prog/TestPlugins",
+        "fileSize": 23080,
+        "status": 1,
+        "language": "pt-br",
+        "authors": [
+            "user"
+        ],
+        "tvTypes": [
+            "Anime",
+            "AnimeMovie"
+        ],
+        "version": 1,
+        "internalName": "AnimeFire",
+        "description": "Site brasileiro de animes em portugu\u00eas",
+        "url": "https://raw.githubusercontent.com/asmodeusalucard66-prog/TestPlugins/builds/AnimeFire.cs3",
+        "name": "AnimeFire"
+    },
+    {
         "fileHash": "sha256-334be19ed9ee1edf610e321ce0a2b93211015056ef7987581205ca224810f553",
         "apiVersion": 1,
         "repositoryUrl": "https://github.com/asmodeusalucard66-prog/TestPlugins",
