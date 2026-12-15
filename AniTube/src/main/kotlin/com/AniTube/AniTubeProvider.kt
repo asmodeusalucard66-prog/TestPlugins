@@ -1,5 +1,6 @@
 package com.AniTube
 
+import android.util.Base64
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
 import org.jsoup.nodes.Element
@@ -180,65 +181,47 @@ class AniTube : MainAPI() {
         val doc = app.get(pageUrl, headers = mapOf("User-Agent" to browserUa)).document
 
         var found = false
-        val seenStreams = mutableSetOf<String>()
+        val bgRegex = Regex("""https?://[^/]+/([A-Za-z0-9+/=_-]+)/(\d+)/bg\.mp4""")
+        val bloggerRegex = Regex("""https?://[^"'\s<>\\]*blogger\.com/video\.g\?[^"'\s<>\\]+""")
 
-            suspend fun emitStream(rawUrl: String, referer: String, label: String) {
-            val clean = rawUrl.replace("\\/", "/").trim()
-            if (clean.isBlank() || !seenStreams.add(clean)) return
-            val isM3u8 = clean.contains(".m3u8", ignoreCase = true)
-            val isMyWallpaper = clean.contains("mywallpaper-4k-image.net", ignoreCase = true)
-            found = true
-
-            callback.invoke(
-                newExtractorLink(
-                    source = name,
-                    name = "$name $label",
-                    url = clean,
-                    type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
-                ) {
-                    this.referer = if (isMyWallpaper) "" else referer
-                    this.quality = Qualities.Unknown.value
-                    this.headers = if (isMyWallpaper) emptyMap() else mapOf(
-                        "User-Agent" to browserUa,
-                        "Referer" to referer
-                    )
-                }
-            )
-        }
-
-        val mediaRegex = Regex("""https?://[^\s"'<>\\]+?\.(?:m3u8|mp4)(?:\?[^\s"'<>\\]*)?""", RegexOption.IGNORE_CASE)
-
-        val iframes = doc.select("#blog2 iframe[src], #blog1 iframe[src], .pagEpiAbasContainer iframe[src], iframe.metaframe[src]")
+        val iframes = doc.select("#blog1 iframe[src], #blog2 iframe[src], .pagEpiAbasContainer iframe[src], iframe.metaframe[src]")
         for (iframe in iframes) {
             val iframeUrl = normalizeUrl(iframe.attr("src")) ?: continue
-            val isFhd = iframe.parents().any { it.id() == "blog2" } || iframeUrl.contains("anivideo.net")
-            val label = if (isFhd) "Player FHD" else "Player 1"
+            val bgMatch = bgRegex.find(iframeUrl)
+            if (bgMatch != null) {
+                val b64 = bgMatch.groupValues[1]
+                val epIdx = bgMatch.groupValues[2].toIntOrNull() ?: 0
+                val blogUrl = try {
+                    String(Base64.decode(b64, Base64.DEFAULT), Charsets.UTF_8).trim()
+                } catch (_: Exception) {
+                    ""
+                }
 
-            val iframeHeaders = mapOf(
-                "User-Agent" to browserUa,
-                "Referer" to "$mainUrl/",
-                "Sec-Fetch-Dest" to "iframe",
-                "Sec-Fetch-Mode" to "navigate",
-                "Sec-Fetch-Site" to if (iframeUrl.contains("anitube.")) "same-origin" else "cross-site"
-            )
+                if (blogUrl.startsWith("http")) {
+                    val blogHtml = try {
+                        app.get(blogUrl, headers = mapOf("User-Agent" to browserUa)).text
+                    } catch (_: Exception) {
+                        ""
+                    }
 
-            val iframeHtml = try {
-                app.get(iframeUrl, headers = iframeHeaders).text.replace("\\/", "/")
-            } catch (_: Exception) {
-                ""
-            }
+                    val bloggerUrls = bloggerRegex.findAll(blogHtml)
+                        .map { it.value.replace("&amp;", "&").replace("\\/", "/") }
+                        .toList()
 
-            if (iframeHtml.isNotBlank()) {
-              for (m in mediaRegex.findAll(iframeHtml)) {
-                emitStream(m.value, "$mainUrl/", label)
+                    val targetBlogger = bloggerUrls.getOrNull(epIdx) ?: bloggerUrls.firstOrNull()
+                    if (!targetBlogger.isNullOrBlank()) {
+                        if (loadExtractor(targetBlogger, blogUrl, subtitleCallback, callback)) {
+                            found = true
+                        }
+                    }
+                }
+            } else if (!iframeUrl.contains("anivideo.net")) {
+                if (loadExtractor(iframeUrl, pageUrl, subtitleCallback, callback)) {
+                    found = true
+                }
             }
-            }
-            
-            if (!found) {
-            loadExtractor(iframeUrl, pageUrl, subtitleCallback, callback)
-            }
-            }
+        }
 
-            return found
-            }
-            }
+        return found
+    }
+}
