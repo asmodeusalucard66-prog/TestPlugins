@@ -6,7 +6,7 @@ import org.jsoup.nodes.Element
 import java.net.URLEncoder
 
 class AniTube : MainAPI() {
-    override var mainUrl = "https://anitube.zip"
+    override var mainUrl = "https://www.anitube.zip"
     override var name = "AniTube"
     override val hasMainPage = true
     override var lang = "pt-br"
@@ -115,12 +115,11 @@ class AniTube : MainAPI() {
             ?: "Sem Título"
 
         val title = cleanTitle(rawTitle)
+        val fallbackImg = doc.selectFirst(".boxAnimeCapa img, .poster img, meta[property=og:image]")
+        val fallbackSrc = fallbackImg?.attr("content")?.ifBlank { fallbackImg.attr("src") }
         val poster: String? = normalizeUrl(
-            doc.selectFirst("div.fav")?.attr("data-thumb")?.takeIf { it.isNotBlank() }
-                ?: doc.selectFirst(".boxAnimeCapa img, .poster img, meta[property=og:image]")?.let {
-                    it.attr("content").ifBlank { it.attr("src") }
-      }
-    )
+            doc.selectFirst("div.fav")?.attr("data-thumb")?.takeIf { it.isNotBlank() } ?: fallbackSrc
+        )
         val plot: String? = doc.selectFirst("#sinopse2, .sinopse, .entry-content p")?.text()?.trim()
 
         val episodes = mutableListOf<Episode>()
