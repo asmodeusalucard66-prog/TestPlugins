@@ -16,6 +16,8 @@ class AnimesDigital : MainAPI() {
         TvType.AnimeMovie
     )
 
+    private val browserUa = "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Mobile Safari/537.36"
+
     private fun normalizeUrl(raw: String?): String? {
         if (raw.isNullOrBlank()) return null
         val t = raw.trim()
@@ -38,7 +40,7 @@ class AnimesDigital : MainAPI() {
     private fun Element.toAnimeCard(): SearchResponse? {
         val anchor = if (this.tagName() == "a") this else this.selectFirst("a[href]") ?: return null
         val href = normalizeUrl(anchor.attr("href")) ?: return null
-        if (!href.contains("/video/") && !href.contains("/anime/")) return null
+        if (!href.contains("/anime/") && !href.contains("/video/")) return null
 
         val img = this.selectFirst("img") ?: anchor.selectFirst("img")
         val rawTitle = anchor.attr("title").ifBlank {
@@ -69,9 +71,9 @@ class AnimesDigital : MainAPI() {
 
     override val mainPage = mainPageOf(
         "/index" to "Últimos Lançamentos",
-        "/animes-dublado" to "Animes Dublados",
-        "/animes-legendado" to "Animes Legendados",
-        "/desenhos" to "Desenhos"
+        "/animes-dublado001" to "Animes Dublados",
+        "/animes-legendados-online001" to "Animes Legendados",
+        "/filmes001" to "Filmes"
     )
 
     override suspend fun getMainPage(
@@ -85,8 +87,8 @@ class AnimesDigital : MainAPI() {
             "$mainUrl${request.data}"
         }
 
-        val doc = app.get(url).document
-        val items = doc.select(".itemA, .ani_loop_item, .mItems .mItem, article, a[href*=/video/], a[href*=/anime/]")
+        val doc = app.get(url, headers = mapOf("User-Agent" to browserUa)).document
+        val items = doc.select(".itemA, .ani_loop_item, .mItems .mItem, article, a[href*=/anime/], a[href*=/video/]")
             .mapNotNull { it.toAnimeCard() }
             .distinctBy { it.url }
 
@@ -97,16 +99,16 @@ class AnimesDigital : MainAPI() {
         val clean = query.trim()
         if (clean.isBlank()) return emptyList()
         val encoded = URLEncoder.encode(clean, "UTF-8")
-        val doc = app.get("$mainUrl/?s=$encoded").document
+        val doc = app.get("$mainUrl/?s=$encoded", headers = mapOf("User-Agent" to browserUa)).document
 
-        return doc.select(".itemA, .ani_loop_item, .mItems .mItem, article, a[href*=/video/], a[href*=/anime/]")
+        return doc.select(".itemA, .ani_loop_item, .mItems .mItem, article, a[href*=/anime/], a[href*=/video/]")
             .mapNotNull { it.toAnimeCard() }
             .distinctBy { it.url }
     }
 
     override suspend fun load(url: String): LoadResponse? {
         val cleanUrl = normalizeUrl(url) ?: return null
-        val doc = app.get(cleanUrl).document
+        val doc = app.get(cleanUrl, headers = mapOf("User-Agent" to browserUa)).document
 
         val rawTitle = doc.selectFirst("h1.entry-title, .dados h1, h1, .mHeader h1")?.text()?.trim()
             ?.takeIf { it.isNotBlank() }
@@ -115,7 +117,7 @@ class AnimesDigital : MainAPI() {
             ?: "Sem Título"
 
         val title = cleanTitle(rawTitle)
-        val fallbackImg = doc.selectFirst(".boxAnimeCapa img, .poster img, meta[property=og:image]")
+        val fallbackImg = doc.selectFirst(".poster img, .boxAnimeCapa img, meta[property=og:image]")
         val fallbackSrc = fallbackImg?.attr("content")?.ifBlank { fallbackImg.attr("src") }
         val poster: String? = normalizeUrl(
             doc.selectFirst("div.fav")?.attr("data-thumb")?.takeIf { it.isNotBlank() } ?: fallbackSrc
@@ -125,12 +127,13 @@ class AnimesDigital : MainAPI() {
         val episodes = mutableListOf<Episode>()
         val seenUrls = mutableSetOf<String>()
 
-        val epAnchors = doc.select(".pag_episodes a[href], #episodios a[href], .lista_episodios a[href], a[title*=Episódio], a[title*=Episodio]")
+        val epAnchors = doc.select(".lista_episodes .item_ep a[href], .itens_ep .item_ep a[href], .pag_episodes a[href], #episodios a[href], a[title*=Episódio], a[title*=Episodio]")
         for (a in epAnchors) {
             val epHref = normalizeUrl(a.attr("href")) ?: continue
             if (epHref == cleanUrl || epHref.contains("#") || !seenUrls.add(epHref)) continue
 
-            val epText = a.attr("title").ifBlank { a.text() }.trim()
+            val imgAlt = a.selectFirst("img")?.attr("title").orEmpty().ifBlank { a.selectFirst("img")?.attr("alt").orEmpty() }
+            val epText = a.attr("title").ifBlank { imgAlt }.ifBlank { a.text() }.trim()
             val epNum = Regex("""Epis[oó]dio\s*0*(\d+)""", RegexOption.IGNORE_CASE)
                 .find(epText)?.groupValues?.getOrNull(1)?.toIntOrNull()
                 ?: Regex("""0*(\d+)""").find(epText)?.groupValues?.getOrNull(1)?.toIntOrNull()
@@ -175,7 +178,7 @@ class AnimesDigital : MainAPI() {
         callback: (ExtractorLink) -> Unit
     ): Boolean {
         val pageUrl = normalizeUrl(data) ?: return false
-        val doc = app.get(pageUrl).document
+        val doc = app.get(pageUrl, headers = mapOf("User-Agent" to browserUa)).document
 
         var found = false
         val seenStreams = mutableSetOf<String>()
@@ -197,6 +200,7 @@ class AnimesDigital : MainAPI() {
                     this.referer = referer
                     this.quality = Qualities.Unknown.value
                     this.headers = mapOf(
+                        "User-Agent" to browserUa,
                         "Referer" to referer,
                         "Origin" to origin
                     )
@@ -206,36 +210,37 @@ class AnimesDigital : MainAPI() {
 
         val mediaRegex = Regex("""https?://[^\s"'<>\\]+?\.(?:m3u8|mp4)(?:\?[^\s"'<>\\]*)?""", RegexOption.IGNORE_CASE)
 
-        val iframes = doc.select("#blog2 iframe[src], #blog1 iframe[src], .pagEpiAbasContainer iframe[src], .player iframe[src], iframe.metaframe[src]")
+        val iframes = doc.select("#player1 iframe[src], #player2 iframe[src], #player iframe[src], #blog2 iframe[src], #blog1 iframe[src], iframe.metaframe[src]")
         for (iframe in iframes) {
             val iframeUrl = normalizeUrl(iframe.attr("src")) ?: continue
-            val isFhd = iframe.parents().any { it.id() == "blog2" } || iframeUrl.contains("anivideo.net")
-            val label = if (isFhd) "Player FHD" else "Player 1"
+            val isFhd = iframe.parents().any { it.id() == "player1" || it.id() == "blog2" } || iframeUrl.contains("anivideo.net")
+            val label = if (isFhd) "Player FHD" else "Player 2"
 
             val iframeHeaders = mapOf(
+                "User-Agent" to browserUa,
                 "Referer" to "$mainUrl/",
                 "Sec-Fetch-Dest" to "iframe",
                 "Sec-Fetch-Mode" to "navigate",
-                "Sec-Fetch-Site" to if (iframeUrl.contains(mainUrl)) "same-origin" else "cross-site"
-            )
-
+                "Sec-Fetch-Site" to if (iframeUrl.contains("animesdigital.")) "same-origin" else "cross-site"
+          )
+            
             val iframeHtml = try {
-                app.get(iframeUrl, headers = iframeHeaders).text.replace("\\/", "/")
-            } catch (_: Exception) {
-                ""
+            app.get(iframeUrl, headers = iframeHeaders).text.replace("\/", "/")
+          } catch (_: Exception) {
+            ""
             }
-
+            
             if (iframeHtml.isNotBlank()) {
-                for (m in mediaRegex.findAll(iframeHtml)) {
-                    emitStream(m.value, iframeUrl, label)
-                }
+            for (m in mediaRegex.findAll(iframeHtml)) {
+            emitStream(m.value, iframeUrl, label)
             }
-
+            }
+            
             if (!found) {
-                loadExtractor(iframeUrl, pageUrl, subtitleCallback, callback)
+            loadExtractor(iframeUrl, pageUrl, subtitleCallback, callback)
             }
-        }
-
-        return found
-    }
-}
+            }
+        
+            return found
+            }
+            }
