@@ -5,7 +5,7 @@ import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
 import java.net.URLEncoder
 
-class ExampleProvider : MainAPI() {
+class AnimeFire : MainAPI() {
     override var mainUrl = "https://animefire.one"
     override var name = "AnimeFire"
     override val hasMainPage = true
@@ -103,11 +103,11 @@ class ExampleProvider : MainAPI() {
 
         val isMovie = this.format.equals("movie", ignoreCase = true)
         val itemUrl = "$mainUrl/anime/$animeId"
-        val dubStatus = when {
+                val dubStatus = when {
             this.audio?.contains("Dublado", ignoreCase = true) == true &&
-                this.audio.contains("Legendado", ignoreCase = true) -> setOf(DubStatus.Dubbed, DubStatus.Subbed)
-            this.audio?.contains("Dublado", ignoreCase = true) == true -> setOf(DubStatus.Dubbed)
-            else -> setOf(DubStatus.Subbed)
+            this.audio.contains("Legendado", ignoreCase = true) -> mutableSetOf(DubStatus.Dubbed, DubStatus.Subbed)
+            this.audio?.contains("Dublado", ignoreCase = true) == true -> mutableSetOf(DubStatus.Dubbed)
+            else -> mutableSetOf(DubStatus.Subbed)
         }
 
         return newAnimeSearchResponse(title, itemUrl, if (isMovie) TvType.AnimeMovie else TvType.Anime) {
