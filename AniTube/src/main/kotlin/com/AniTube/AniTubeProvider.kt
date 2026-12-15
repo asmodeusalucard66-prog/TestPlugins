@@ -182,11 +182,11 @@ class AniTube : MainAPI() {
         var found = false
         val seenStreams = mutableSetOf<String>()
 
-        suspend fun emitStream(rawUrl: String, referer: String, label: String) {
+            suspend fun emitStream(rawUrl: String, referer: String, label: String) {
             val clean = rawUrl.replace("\\/", "/").trim()
             if (clean.isBlank() || !seenStreams.add(clean)) return
             val isM3u8 = clean.contains(".m3u8", ignoreCase = true)
-            val origin = Regex("""^(https?://[^/]+)""").find(referer)?.groupValues?.getOrNull(1) ?: mainUrl
+            val isMyWallpaper = clean.contains("mywallpaper-4k-image.net", ignoreCase = true)
             found = true
 
             callback.invoke(
@@ -196,11 +196,11 @@ class AniTube : MainAPI() {
                     url = clean,
                     type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
                 ) {
-                                        this.referer = referer
+                    this.referer = if (isMyWallpaper) "" else referer
                     this.quality = Qualities.Unknown.value
-                    this.headers = mapOf(
-                    "User-Agent" to browserUa,
-                    "Referer" to referer
+                    this.headers = if (isMyWallpaper) emptyMap() else mapOf(
+                        "User-Agent" to browserUa,
+                        "Referer" to referer
                     )
                 }
             )
