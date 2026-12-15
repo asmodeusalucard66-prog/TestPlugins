@@ -61,6 +61,27 @@
         "name": "AnimesOnlineCC"
     },
     {
+        "iconUrl": "https://anitube.zip",
+        "fileHash": "sha256-3752f938c4dbf83e1081b0dcf9be2e11248d72191815ab88ca41b00f9abf5fa6",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/asmodeusalucard66-prog/TestPlugins",
+        "fileSize": 19041,
+        "status": 1,
+        "language": "pt-br",
+        "authors": [
+            "user"
+        ],
+        "tvTypes": [
+            "Anime",
+            "AnimeMovie"
+        ],
+        "version": 1,
+        "internalName": "AniTube",
+        "description": "Site brasileiro de animes em portugu\u00eas",
+        "url": "https://raw.githubusercontent.com/asmodeusalucard66-prog/TestPlugins/builds/AniTube.cs3",
+        "name": "AniTube"
+    },
+    {
         "iconUrl": "https://upload.wikimedia.org/wikipedia/commons/2/2f/Korduene_Logo.png",
         "fileHash": "sha256-edddf7f5e1625e953211548cba7f7c3d68c4ee1ffa26b8b1a3717c64ab453209",
         "apiVersion": 1,
