@@ -232,7 +232,7 @@ class AnimesDigital : MainAPI() {
             
             if (iframeHtml.isNotBlank()) {
             for (m in mediaRegex.findAll(iframeHtml)) {
-            emitStream(m.value, iframeUrl, label)
+            emitStream(m.value, "$mainUrl/", label)
             }
             }
             
