@@ -41,6 +41,27 @@
         "name": "AnimeQ"
     },
     {
+        "iconUrl": "https://animesdigital.org",
+        "fileHash": "sha256-27968966fe94a294cd0191c53071a9c97d82c372d36a2d3dd90c3de2e9d8c233",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/asmodeusalucard66-prog/TestPlugins",
+        "fileSize": 19129,
+        "status": 1,
+        "language": "pt-br",
+        "authors": [
+            "user"
+        ],
+        "tvTypes": [
+            "Anime",
+            "AnimeMovie"
+        ],
+        "version": 1,
+        "internalName": "AnimesDigital",
+        "description": "Site brasileiro de animes dublados e legendados",
+        "url": "https://raw.githubusercontent.com/asmodeusalucard66-prog/TestPlugins/builds/AnimesDigital.cs3",
+        "name": "AnimesDigital"
+    },
+    {
         "fileHash": "sha256-0f61986ddb4d2d2cc17324c6a9bc805e4c5f5091be8e85898efb23cab68c35f5",
         "apiVersion": 1,
         "repositoryUrl": "https://github.com/asmodeusalucard66-prog/TestPlugins",
