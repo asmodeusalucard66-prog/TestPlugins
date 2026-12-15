@@ -225,7 +225,7 @@ class AnimesDigital : MainAPI() {
           )
             
             val iframeHtml = try {
-            app.get(iframeUrl, headers = iframeHeaders).text.replace("\/", "/")
+            app.get(iframeUrl, headers = iframeHeaders).text.replace("\\/", "/")
           } catch (_: Exception) {
             ""
             }
