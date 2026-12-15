@@ -230,15 +230,16 @@ class AniTube : MainAPI() {
             }
 
             if (iframeHtml.isNotBlank()) {
-                for (m in mediaRegex.findAll(iframeHtml)) {
-                    emitStream(m.value, iframeUrl, label)
+              for (m in mediaRegex.findAll(iframeHtml)) {
+                emitStream(m.value, "$mainUrl/", label)
+            }
+            }
+            
+            if (!found) {
+            loadExtractor(iframeUrl, pageUrl, subtitleCallback, callback)
+            }
+            }
 
-}
-}
-if (!found) {
-loadExtractor(iframeUrl, pageUrl, subtitleCallback, callback)
-}
-}
-return found
-}
-}
+            return found
+            }
+            }
