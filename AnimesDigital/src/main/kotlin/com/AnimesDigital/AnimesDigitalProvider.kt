@@ -200,9 +200,8 @@ class AnimesDigital : MainAPI() {
                     this.referer = referer
                     this.quality = Qualities.Unknown.value
                     this.headers = mapOf(
-                        "User-Agent" to browserUa,
-                        "Referer" to referer,
-                        "Origin" to origin
+                    "User-Agent" to browserUa,
+                    "Referer" to referer
                     )
                 }
             )
