@@ -1,9 +1,8 @@
-package com.AnRoll
+package com.anroll // ajuste para o pacote do seu subprojeto AnRoll
 
 import android.util.Base64
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
-import org.jsoup.Jsoup
 import java.net.URLEncoder
 
 class AnRollProvider : MainAPI() {
@@ -38,22 +37,18 @@ class AnRollProvider : MainAPI() {
         val items = doc.select("article.item").mapNotNull { el ->
             val linkEl = el.selectFirst("div.image a[href], a[href]") ?: return@mapNotNull null
             val href = fixUrl(linkEl.attr("href"))
-            val title = el.selectFirst("h3.title, h3, .data h3")?.text()?.trim()
+            val title: String = el.selectFirst("h3.title, h3, .data h3")?.text()?.trim()
+                ?.takeIf { it.isNotEmpty() }
                 ?: linkEl.attr("title").trim()
             if (title.isBlank()) return@mapNotNull null
 
             val imgEl = el.selectFirst("div.image img, img")
-            val poster = fixUrlNull(imgEl?.attr("data-src")?.ifBlank { null } ?: imgEl?.attr("src"))
-            val isEpisode = href.contains("/episodios/")
+            val rawThumb: String? = imgEl?.attr("data-src")?.trim()?.takeIf { it.isNotEmpty() }
+                ?: imgEl?.attr("src")?.trim()?.takeIf { it.isNotEmpty() }
+            val poster: String? = rawThumb?.let { fixUrlNull(it) }
 
-            if (isEpisode) {
-                newAnimeSearchResponse(title, href, TvType.Anime) {
-                    this.posterUrl = poster
-                }
-            } else {
-                newAnimeSearchResponse(title, href, TvType.Anime) {
-                    this.posterUrl = poster
-                }
+            newAnimeSearchResponse(title, href, TvType.Anime) {
+                this.posterUrl = poster
             }
         }.distinctBy { it.url }
 
@@ -68,11 +63,13 @@ class AnRollProvider : MainAPI() {
             val a = el.selectFirst("a[href*='/animes/'], a[href*='/episodios/'], a[href*='/filmes/']")
                 ?: return@mapNotNull null
             val href = fixUrl(a.attr("href"))
-            val title = el.selectFirst("h3.title, h3, .title a, a")?.text()?.trim().orEmpty()
+            val title: String = el.selectFirst("h3.title, h3, .title a, a")?.text()?.trim().orEmpty()
             if (title.isBlank()) return@mapNotNull null
 
             val img = el.selectFirst("img")
-            val poster = fixUrlNull(img?.attr("data-src")?.ifBlank { null } ?: img?.attr("src"))
+            val rawThumb: String? = img?.attr("data-src")?.trim()?.takeIf { it.isNotEmpty() }
+                ?: img?.attr("src")?.trim()?.takeIf { it.isNotEmpty() }
+            val poster: String? = rawThumb?.let { fixUrlNull(it) }
 
             newAnimeSearchResponse(title, href, TvType.Anime) {
                 this.posterUrl = poster
@@ -80,55 +77,74 @@ class AnRollProvider : MainAPI() {
         }.distinctBy { it.url }
     }
 
+    private fun detectDubStatus(text: String, url: String): DubStatus {
+        val combined = "$text $url".lowercase()
+        return if (combined.contains("dublado") || combined.contains("dub")) {
+            DubStatus.Dubbed
+        } else {
+            DubStatus.Subbed
+        }
+    }
+
     override suspend fun load(url: String): LoadResponse {
         val doc = app.get(url, headers = headers()).document
 
-        // Caso alguém abra direto a URL de um episódio (/episodios/...)
         if (url.contains("/episodios/")) {
-            val epTitle = doc.selectFirst("h1.entry-title, h1, meta[property=og:title]")
+            val epTitle: String = doc.selectFirst("h1.entry-title, h1, meta[property=og:title]")
                 ?.let { if (it.hasAttr("content")) it.attr("content") else it.text() }
                 ?.trim()
+                ?.takeIf { it.isNotEmpty() }
                 ?: "Episódio"
-            val poster = fixUrlNull(
-                doc.selectFirst("meta[property=og:image]")?.attr("content")
-                    ?: doc.selectFirst("img")?.attr("src")
-            )
+
+            val rawPoster: String? = doc.selectFirst("meta[property=og:image]")?.attr("content")?.trim()
+                ?: doc.selectFirst("img")?.attr("src")?.trim()
+            val poster: String? = rawPoster?.let { fixUrlNull(it) }
+
             val ep = newEpisode(url) {
                 name = epTitle
                 posterUrl = poster
             }
+            val status = detectDubStatus(epTitle, url)
+
             return newAnimeLoadResponse(epTitle, url, TvType.Anime) {
                 this.posterUrl = poster
-                episodes = listOf(ep)
+                episodes = mutableMapOf(status to listOf(ep))
             }
         }
 
-        val title = doc.selectFirst(".sheader .data h1, h1")
-            ?.text()?.trim()
-            ?: doc.selectFirst("meta[property=og:title]")?.attr("content")?.substringBefore("Todos os Episodios")?.trim()
+        val title: String = doc.selectFirst(".sheader .data h1, h1")
+            ?.text()?.trim()?.takeIf { it.isNotEmpty() }
+            ?: doc.selectFirst("meta[property=og:title]")?.attr("content")
+                ?.substringBefore("Todos os Episodios")?.trim()?.takeIf { it.isNotEmpty() }
             ?: "Anime"
 
-        val poster = fixUrlNull(
-            doc.selectFirst(".sheader .poster img[itemprop=image], .sheader .poster img")?.attr("src")
-                ?: doc.selectFirst("meta[property=og:image]")?.attr("content")
-        )
+        val rawPoster: String? = doc.selectFirst(".sheader .poster img[itemprop=image], .sheader .poster img")?.attr("src")?.trim()
+            ?: doc.selectFirst("meta[property=og:image]")?.attr("content")?.trim()
+        val poster: String? = rawPoster?.let { fixUrlNull(it) }
 
-        val plot = doc.select("#info .wp-content p, .wp-content p")
+        val plot: String? = doc.select("#info .wp-content p, .wp-content p")
             .joinToString("\n\n") { it.text().trim() }
             .ifBlank { null }
 
-        val tags = doc.select(".sgeneros a").map { it.text().trim() }.filter { it.isNotBlank() }
+        val tags: List<String> = doc.select(".sgeneros a")
+            .map { it.text().trim() }
+            .filter { it.isNotBlank() }
 
-        val episodes = doc.select("#seasons .se-c").flatMapIndexed { seasonIdx, seasonEl ->
+        val audioLabel = doc.select(".sheader .meta-row").text()
+        val status = detectDubStatus("$title $audioLabel", url)
+
+        val episodeList: List<Episode> = doc.select("#seasons .se-c").flatMapIndexed { seasonIdx, seasonEl ->
             val seasonNumber = seasonEl.selectFirst(".se-q .se-t")?.text()?.trim()?.toIntOrNull()
                 ?: (seasonIdx + 1)
 
             seasonEl.select(".se-a .episodios article.item.se.episodes").mapIndexed { epIdx, epArticle ->
                 val epLink = epArticle.selectFirst("a[href]")
                 val epUrl = fixUrl(epLink?.attr("href").orEmpty())
-                val epName = epArticle.selectFirst(".info h3, h3")?.text()?.trim()
+                val epName: String = epArticle.selectFirst(".info h3, h3")?.text()?.trim()
+                    ?.takeIf { it.isNotEmpty() }
                     ?: "Episódio ${epIdx + 1}"
-                val epThumb = fixUrlNull(epArticle.selectFirst(".contentImg")?.attr("data-thumb"))
+                val rawThumb: String? = epArticle.selectFirst(".contentImg")?.attr("data-thumb")?.trim()
+                val epThumb: String? = rawThumb?.let { fixUrlNull(it) }
                 val epNum = Regex("""(\d+)""").find(epName)?.groupValues?.getOrNull(1)?.toIntOrNull()
                     ?: (epIdx + 1)
 
@@ -145,16 +161,14 @@ class AnRollProvider : MainAPI() {
             this.posterUrl = poster
             this.plot = plot
             this.tags = tags
-            this.episodes = episodes
+            this.episodes = mutableMapOf(status to episodeList)
         }
     }
 
     private fun decodeBloggerToken(encodedSource: String): String? {
         return try {
-            val cleaned = encodedSource
-                .replace("%3D", "=")
-                .replace("%2B", "+")
-                .replace("%2F", "/")
+            val unquoted = java.net.URLDecoder.decode(encodedSource, "UTF-8")
+            val cleaned = unquoted.trim()
                 .replace('-', '+')
                 .replace('_', '/')
             val padLen = (4 - cleaned.length % 4) % 4
