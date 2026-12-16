@@ -37,14 +37,21 @@ class AnimesDigital : MainAPI() {
     private fun originOf(url: String): String =
         Regex("""^(https?://[^/]+)""").find(url)?.groupValues?.getOrNull(1) ?: mainUrl
 
+    private fun unescapeWebText(raw: String): String {
+        return raw
+            .replace("\\/", "/")
+            .replace("\\u003d", "=")
+            .replace("\\u0026", "&")
+            .replace("\\u002f", "/")
+            .replace("\\\"", "\"")
+            .replace("&amp;", "&")
+    }
+
     private fun normalizeUrl(raw: String?, base: String = mainUrl): String? {
         if (raw.isNullOrBlank()) return null
-        val t = raw
-            .replace("\\/", "/")
-            .replace("&amp;", "&")
-            .replace("\\u0026", "&")
+        val t = unescapeWebText(raw)
             .trim()
-            .trim('"', '\'', '(', ')')
+            .trim('"', '\'', '(', ')', '\\')
 
         if (t.isBlank() || t.startsWith("javascript:", true) || t.startsWith("data:", true) || t.startsWith("blob:", true)) {
             return null
@@ -84,7 +91,6 @@ class AnimesDigital : MainAPI() {
     private fun decodeAnimesDigitalUrl(src: String): String? {
         if (!src.contains("animesdigital", ignoreCase = true)) return null
         val afterSlash = src.substringAfter("/", "")
-        // Procura segmento Base64 longo (ex: aHR0...) em qualquer posição do path
         for (part in afterSlash.split("/")) {
             if (part.length >= 16 && part.matches(Regex("""[A-Za-z0-9+/_=-]+"""))) {
                 decodeBase64Flexible(part)?.let { return it }
@@ -107,7 +113,6 @@ class AnimesDigital : MainAPI() {
         }
     }
 
-    // Desempacota eval(function(p,a,c,k,e,d){...}('...',a,c,'...'.split('|')))
     private fun unpackJs(code: String): String {
         val regex = Regex(
             """eval\s*\(\s*function\s*\(\s*p\s*,\s*a\s*,\s*c\s*,\s*k\s*,\s*e\s*,.*?\)\s*\{\s*.*?\}\s*\(\s*'(.*?)'\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*'(.*?)'\.split\s*\(\s*'\|'\s*\)""",
@@ -152,7 +157,7 @@ class AnimesDigital : MainAPI() {
         if (lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png") || lower.endsWith(".webp") || lower.endsWith(".gif")) {
             return false
         }
-        return lower.contains(".m3u8") || lower.contains(".mp4") || lower.contains("/videoplayback") || lower.contains("googlevideo")
+        return lower.contains(".m3u8") || lower.contains(".mp4") || lower.contains("/videoplayback") || lower.contains("googlevideo.com")
     }
 
     private fun Element.toAnimeCard(): SearchResponse? {
@@ -205,7 +210,7 @@ class AnimesDigital : MainAPI() {
             "$mainUrl${request.data}"
         }
 
-        val doc = app.get(url, headers = baseHeaders()).document
+        val doc = app.get(url).document
         val items = doc.select(".itemA, .ani_loop_item, .mItems .mItem, article, a[href*=/video/], a[href*=/anime/]")
             .mapNotNull { it.toAnimeCard() }
             .distinctBy { it.url }
@@ -217,7 +222,7 @@ class AnimesDigital : MainAPI() {
         val clean = query.trim()
         if (clean.isBlank()) return emptyList()
         val encoded = URLEncoder.encode(clean, "UTF-8")
-        val doc = app.get("$mainUrl/?s=$encoded", headers = baseHeaders()).document
+        val doc = app.get("$mainUrl/?s=$encoded").document
 
         return doc.select(".itemA, .ani_loop_item, .mItems .mItem, article, a[href*=/video/], a[href*=/anime/]")
             .mapNotNull { it.toAnimeCard() }
@@ -226,7 +231,7 @@ class AnimesDigital : MainAPI() {
 
     override suspend fun load(url: String): LoadResponse? {
         val cleanUrl = normalizeUrl(url) ?: return null
-        val doc = app.get(cleanUrl, headers = baseHeaders()).document
+        val doc = app.get(cleanUrl).document
 
         val rawTitle = doc.selectFirst("h1.entry-title, .dados h1, h1, .mHeader h1")?.text()?.trim()
             ?.takeIf { it.isNotBlank() }
@@ -319,14 +324,26 @@ class AnimesDigital : MainAPI() {
             if (!isValidMediaUrl(clean)) return
             if (!seenStreams.add(clean)) return
 
-            val isM3u8 = clean.contains(".m3u8", ignoreCase = true) || clean.contains("m3u8", ignoreCase = true)
-            val origin = originOf(referer)
+            val isGoogleVideo = clean.contains("googlevideo.com", ignoreCase = true) ||
+                clean.contains("/videoplayback", ignoreCase = true)
+            val isM3u8 = !isGoogleVideo &&
+                (clean.contains(".m3u8", ignoreCase = true) || clean.contains("m3u8", ignoreCase = true))
+
+            val effectiveReferer = if (isGoogleVideo) "https://www.blogger.com/" else referer
+            val origin = originOf(effectiveReferer)
+
+            val quality = when {
+                clean.contains("itag=22") || isFhd -> Qualities.P1080.value
+                clean.contains("itag=18") -> Qualities.P360.value
+                else -> Qualities.Unknown.value
+            }
+
             val streamHeaders = mutableMapOf(
                 "User-Agent" to browserUa,
-                "Referer" to referer,
+                "Referer" to effectiveReferer,
                 "Origin" to origin
             ).apply {
-                if (!cookie.isNullOrBlank()) put("Cookie", cookie)
+                if (!cookie.isNullOrBlank() && !isGoogleVideo) put("Cookie", cookie)
             }
 
             val link = newExtractorLink(
@@ -335,16 +352,20 @@ class AnimesDigital : MainAPI() {
                 url = clean,
                 type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
             ) {
-                this.referer = referer
-                this.quality = if (isFhd) Qualities.P1080.value else Qualities.Unknown.value
+                this.referer = effectiveReferer
+                this.quality = quality
                 this.headers = streamHeaders
             }
 
-            if (isFhd) fhdLinks.add(link) else otherLinks.add(link)
+            if (isFhd || clean.contains("itag=22")) fhdLinks.add(link) else otherLinks.add(link)
         }
 
         val mediaRegex = Regex(
-            """https?://[^\s"'<>\\]+?\.(?:m3u8|mp4)(?:\?[^\s"'<>\\]*)?""",
+            """https?://[^\s"'<>\\]+?(?:\.(?:m3u8|mp4)(?:\?[^\s"'<>\\]*)?|/videoplayback\?[^\s"'<>\\]+)""",
+            RegexOption.IGNORE_CASE
+        )
+        val fileFieldRegex = Regex(
+            """(?:file|src|source|url)\s*[:=]\s*["'](https?://[^"']+)["']""",
             RegexOption.IGNORE_CASE
         )
         val iframeSrcRegex = Regex(
@@ -353,7 +374,7 @@ class AnimesDigital : MainAPI() {
         )
 
         suspend fun processPlayerUrl(rawPlayerUrl: String, referer: String, baseFhd: Boolean, depth: Int) {
-            if (depth > 2) return
+            if (depth > 3) return
             var currentUrl = normalizeUrl(rawPlayerUrl, referer) ?: return
             decodeAnimesDigitalUrl(currentUrl)?.let { currentUrl = it }
             if (!visitedPages.add("$depth|$currentUrl")) return
@@ -369,7 +390,12 @@ class AnimesDigital : MainAPI() {
                 emitStream(dUrl, currentUrl, if (dFhd) "Player FHD" else label, dFhd)
             }
 
-            if (isValidMediaUrl(currentUrl)) {
+            val isProxyWrapper = currentUrl.contains("/aHR0", ignoreCase = true) ||
+                currentUrl.contains("api.anivideo.net/cdn/", ignoreCase = true) ||
+                currentUrl.contains("api.anivideo.net/file/", ignoreCase = true) ||
+                currentUrl.contains("blogger.com/video.g", ignoreCase = true)
+
+            if (!isProxyWrapper && isValidMediaUrl(currentUrl)) {
                 emitStream(currentUrl, referer, label, isFhd)
                 return
             }
@@ -381,7 +407,11 @@ class AnimesDigital : MainAPI() {
                         "Origin" to originOf(referer),
                         "Sec-Fetch-Dest" to "iframe",
                         "Sec-Fetch-Mode" to "navigate",
-                        "Sec-Fetch-Site" to if (originOf(currentUrl) == originOf(referer)) "same-origin" else "cross-site"
+                        "Sec-Fetch-Site" to if (originOf(currentUrl).equals(originOf(referer), ignoreCase = true)) {
+                            "same-origin"
+                        } else {
+                            "cross-site"
+                        }
                     )
                 )
             } catch (_: Exception) {
@@ -392,11 +422,17 @@ class AnimesDigital : MainAPI() {
             val respCookie = resp.headers["Set-Cookie"]?.split(";")?.firstOrNull() ?: pageCookie
             val rawHtml = resp.text
             val unpacked = unpackJs(rawHtml)
-            val combinedText = "$rawHtml\n$unpacked".replace("\\/", "/")
+            val combinedText = unescapeWebText("$rawHtml\n$unpacked")
 
             extractParamDUrl(combinedText)?.let { htmlDUrl ->
                 val htmlFhd = isFhd || htmlDUrl.contains("1080", ignoreCase = true) || htmlDUrl.contains("fhd", ignoreCase = true)
                 emitStream(htmlDUrl, finalUrl, if (htmlFhd) "Player FHD" else label, htmlFhd, respCookie)
+            }
+
+            for (m in fileFieldRegex.findAll(combinedText)) {
+                val candidate = m.groupValues[1]
+                val cFhd = isFhd || candidate.contains("1080", ignoreCase = true) || candidate.contains("fhd", ignoreCase = true)
+                emitStream(candidate, finalUrl, if (cFhd) "Player FHD" else label, cFhd, respCookie)
             }
 
             for (m in mediaRegex.findAll(combinedText)) {
@@ -405,14 +441,22 @@ class AnimesDigital : MainAPI() {
                 emitStream(mediaUrl, finalUrl, if (mediaFhd) "Player FHD" else label, mediaFhd, respCookie)
             }
 
-            // Segue iframes aninhados encontrados no HTML ou no JS desempacotado
-            val nestedDoc = Jsoup.parse(rawHtml, finalUrl)
+            val nestedDoc = Jsoup.parse(combinedText, finalUrl)
             val nestedFromDom = nestedDoc.select("iframe[src], iframe[data-src]")
                 .mapNotNull { it.attr("src").ifBlank { it.attr("data-src") } }
             val nestedFromRegex = iframeSrcRegex.findAll(combinedText).map { it.groupValues[1] }
 
             for (nextIframe in (nestedFromDom + nestedFromRegex).distinct()) {
-                processPlayerUrl(nextIframe, finalUrl, isFhd, depth + 1)
+                val resolvedNext = normalizeUrl(nextIframe, finalUrl) ?: continue
+                processPlayerUrl(resolvedNext, finalUrl, isFhd, depth + 1)
+                try {
+                    loadExtractor(resolvedNext, finalUrl, subtitleCallback) { ex ->
+                        val exFhd = isFhd || ex.quality >= Qualities.P1080.value ||
+                            ex.name.contains("FHD", ignoreCase = true) || ex.name.contains("1080", ignoreCase = true)
+                        if (exFhd) fhdLinks.add(ex) else otherLinks.add(ex)
+                    }
+                } catch (_: Exception) {
+                }
             }
 
             try {
