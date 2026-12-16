@@ -21,12 +21,6 @@ class AnimesDigital : MainAPI() {
     private val browserUa =
         "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Mobile Safari/537.36"
 
-    private fun baseHeaders(referer: String = "$mainUrl/"): Map<String, String> = mapOf(
-        "User-Agent" to browserUa,
-        "Referer" to referer,
-        "Accept-Language" to "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7"
-    )
-
     private fun originOf(url: String): String =
         Regex("""^(https?://[^/]+)""").find(url)?.groupValues?.getOrNull(1) ?: mainUrl
 
@@ -132,7 +126,7 @@ class AnimesDigital : MainAPI() {
             "$mainUrl${request.data}"
         }
 
-        val doc = app.get(url, headers = baseHeaders()).document
+        val doc = app.get(url).document
         val items = doc.select(".itemA, .ani_loop_item, .mItems .mItem, article, a[href*=/video/], a[href*=/anime/]")
             .mapNotNull { it.toAnimeCard() }
             .distinctBy { it.url }
@@ -144,7 +138,7 @@ class AnimesDigital : MainAPI() {
         val clean = query.trim()
         if (clean.isBlank()) return emptyList()
         val encoded = URLEncoder.encode(clean, "UTF-8")
-        val doc = app.get("$mainUrl/?s=$encoded", headers = baseHeaders()).document
+        val doc = app.get("$mainUrl/?s=$encoded").document
 
         return doc.select(".itemA, .ani_loop_item, .mItems .mItem, article, a[href*=/video/], a[href*=/anime/]")
             .mapNotNull { it.toAnimeCard() }
@@ -153,7 +147,7 @@ class AnimesDigital : MainAPI() {
 
     override suspend fun load(url: String): LoadResponse? {
         val cleanUrl = normalizeUrl(url) ?: return null
-        val doc = app.get(cleanUrl, headers = baseHeaders()).document
+        val doc = app.get(cleanUrl).document
 
         val rawTitle = doc.selectFirst("h1.entry-title, .dados h1, h1, .mHeader h1")?.text()?.trim()
             ?.takeIf { it.isNotBlank() }
@@ -172,7 +166,10 @@ class AnimesDigital : MainAPI() {
         val episodes = mutableListOf<Episode>()
         val seenUrls = mutableSetOf<String>()
 
-        val epAnchors = doc.select(".pag_episodes a[href], #episodios a[href], .lista_episodios a[href], a[title*=Episódio], a[title*=Episodio]")
+        val epAnchors = doc.select(
+            ".pag_episodes a[href], #episodios a[href], .lista_episodios a[href], " +
+            "a[href*=/video/], a[title*=Episódio], a[title*=Episodio]"
+        )
         for (a in epAnchors) {
             val epHref = normalizeUrl(a.attr("href")) ?: continue
             if (epHref == cleanUrl || epHref.contains("#") || !seenUrls.add(epHref)) continue
@@ -194,21 +191,16 @@ class AnimesDigital : MainAPI() {
         }
 
         val sortedEpisodes = episodes.sortedBy { it.episode }
+        if (sortedEpisodes.isEmpty()) return null
+
         val isDub = title.contains("Dublado", ignoreCase = true)
-        val isMovie = title.contains("Filme", ignoreCase = true) || sortedEpisodes.size <= 1
+        val isMovie = title.contains("Filme", ignoreCase = true) || title.contains("Movie", ignoreCase = true)
 
-        if (sortedEpisodes.isEmpty()) {
-            return newAnimeLoadResponse(title, cleanUrl, TvType.AnimeMovie) {
-                this.posterUrl = poster
-                this.plot = plot
-                addEpisodes(if (isDub) DubStatus.Dubbed else DubStatus.Subbed, listOf(newEpisode(cleanUrl) {
-                    this.name = "Filme Completo"
-                    this.episode = 1
-                }))
-            }
-        }
-
-        return newAnimeLoadResponse(title, cleanUrl, if (isMovie && sortedEpisodes.size == 1) TvType.AnimeMovie else TvType.Anime) {
+        return newAnimeLoadResponse(
+            title,
+            cleanUrl,
+            if (isMovie && sortedEpisodes.size == 1) TvType.AnimeMovie else TvType.Anime
+        ) {
             this.posterUrl = poster
             this.plot = plot
             addEpisodes(if (isDub) DubStatus.Dubbed else DubStatus.Subbed, sortedEpisodes)
@@ -223,7 +215,7 @@ class AnimesDigital : MainAPI() {
     ): Boolean {
         val pageUrl = normalizeUrl(data) ?: return false
         val doc = try {
-            app.get(pageUrl, headers = baseHeaders("$mainUrl/")).document
+            app.get(pageUrl).document
         } catch (_: Exception) {
             return false
         }
@@ -286,7 +278,9 @@ class AnimesDigital : MainAPI() {
                 emitStream(currentUrl, pageUrl, label, isFhd)
             }
 
-            val iframeHeaders = baseHeaders(pageUrl) + mapOf(
+            val iframeHeaders = mapOf(
+                "User-Agent" to browserUa,
+                "Referer" to pageUrl,
                 "Origin" to originOf(pageUrl),
                 "Sec-Fetch-Dest" to "iframe",
                 "Sec-Fetch-Mode" to "navigate",
