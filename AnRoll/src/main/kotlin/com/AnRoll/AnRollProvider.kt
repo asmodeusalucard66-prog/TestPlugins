@@ -28,6 +28,16 @@ class AnRollProvider : MainAPI() {
         "$mainUrl/filmes/page/" to "Filmes"
     )
 
+    private fun Element.safeText(cssQuery: String): String {
+        val found: Element? = this.selectFirst(cssQuery)
+        return found?.text()?.trim().orEmpty()
+    }
+
+    private fun Element.safeAttr(cssQuery: String, attrName: String): String {
+        val found: Element? = this.selectFirst(cssQuery)
+        return found?.attr(attrName)?.trim().orEmpty()
+    }
+
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         val url = request.data + page + "/"
         val doc = app.get(url, headers = defaultHeaders).document
@@ -43,17 +53,24 @@ class AnRollProvider : MainAPI() {
     }
 
     private fun Element.toSearchResult(): SearchResponse? {
-        val titleEl = selectFirst("div.data h3 a, div.title a, h3 a, a[title]") ?: return null
-        val title = titleEl.text().trim().ifBlank { titleEl.attr("title").trim() }
-        val href = fixUrlNull(titleEl.attr("href")) ?: return null
-        val posterEl = selectFirst("div.poster img, div.thumbnail img, img")
-        val rawPoster: String? = posterEl?.let { el ->
-            el.attr("data-src")
-                .ifBlank { el.attr("src") }
-                .ifBlank { null }
+        val titleEl: Element = selectFirst("div.data h3 a, div.title a, h3 a, a[title]") ?: return null
+        val primaryTitle: String = titleEl.text().trim()
+        val fallbackTitle: String = titleEl.attr("title").trim()
+        val title: String = if (primaryTitle.isNotBlank()) primaryTitle else fallbackTitle
+        if (title.isBlank()) return null
+
+        val rawHref: String = titleEl.attr("href").trim()
+        val href: String = fixUrlNull(rawHref) ?: return null
+
+        val posterEl: Element? = selectFirst("div.poster img, div.thumbnail img, img")
+        val rawPoster: String? = posterEl?.let { img ->
+            val dataSrc: String = img.attr("data-src").trim()
+            val src: String = img.attr("src").trim()
+            val chosen: String = if (dataSrc.isNotBlank()) dataSrc else src
+            chosen.ifBlank { null }
         }
-        val poster = rawPoster?.let { fixUrlNull(it) }
-        val isDub = title.contains("Dublado", ignoreCase = true)
+        val poster: String? = rawPoster?.let { fixUrlNull(it) }
+        val isDub: Boolean = title.contains("Dublado", ignoreCase = true)
 
         return newAnimeSearchResponse(title, href, TvType.Anime) {
             this.posterUrl = poster
@@ -64,45 +81,67 @@ class AnRollProvider : MainAPI() {
     override suspend fun load(url: String): LoadResponse? {
         val doc = app.get(url, headers = defaultHeaders).document
 
-        val parentAnimeUrl = doc.selectFirst(
-            "div.pag_episodes a[href*='/streamers/'], div.pag_episodes a[href*='/animes/'], a.btn-todos"
-        )?.attr("href")
-        val targetDoc = if (url.contains("/episodios/") && !parentAnimeUrl.isNullOrBlank()) {
+        val parentAnimeUrl: String = doc.safeAttr(
+            "div.pag_episodes a[href*='/streamers/'], div.pag_episodes a[href*='/animes/'], a.btn-todos",
+            "href"
+        )
+        val targetDoc = if (url.contains("/episodios/") && parentAnimeUrl.isNotBlank()) {
             app.get(fixUrl(parentAnimeUrl), headers = defaultHeaders).document
         } else {
             doc
         }
 
-        val title = targetDoc.selectFirst("div.sheader div.data h1, h1")?.text()?.trim() ?: return null
-        val posterEl = targetDoc.selectFirst("div.sheader div.poster img, meta[property=og:image]")
+        val title: String = targetDoc.safeText("div.sheader div.data h1, h1")
+        if (title.isBlank()) return null
+
+        val posterEl: Element? = targetDoc.selectFirst("div.sheader div.poster img, meta[property=og:image]")
         val rawPoster: String? = posterEl?.let { el ->
-            el.attr("content")
-                .ifBlank { el.attr("data-src") }
-                .ifBlank { el.attr("src") }
-                .ifBlank { null }
+            val contentAttr: String = el.attr("content").trim()
+            val dataSrcAttr: String = el.attr("data-src").trim()
+            val srcAttr: String = el.attr("src").trim()
+            val chosen: String = when {
+                contentAttr.isNotBlank() -> contentAttr
+                dataSrcAttr.isNotBlank() -> dataSrcAttr
+                else -> srcAttr
+            }
+            chosen.ifBlank { null }
         }
-        val poster = rawPoster?.let { fixUrlNull(it) }
-        val plot = targetDoc.selectFirst("div.wp-content p, div#info p")?.text()?.trim()
-        val tags = targetDoc.select("div.sgeneros a").map { it.text().trim() }
+        val poster: String? = rawPoster?.let { fixUrlNull(it) }
+        val plot: String? = targetDoc.safeText("div.wp-content p, div#info p").ifBlank { null }
+        val tags: List<String> = targetDoc.select("div.sgeneros a").map { it.text().trim() }.filter { it.isNotBlank() }
 
         val episodes = mutableListOf<Episode>()
         val seenUrls = mutableSetOf<String>()
 
         targetDoc.select("div#seasons div.se-c, div.se-c").forEach { seasonBlock ->
-            val seasonNum = seasonBlock.selectFirst("span.se-t")?.text()?.trim()?.toIntOrNull() ?: 1
+            val seasonNum: Int = seasonBlock.safeText("span.se-t").toIntOrNull() ?: 1
             seasonBlock.select("ul.episodios li, li").forEach { epEl ->
-                val epLink = epEl.selectFirst("a[href*='/episodios/'], div.episodiotitle a, h3 a") ?: return@forEach
-                val epHref = fixUrlNull(epLink.attr("href")) ?: return@forEach
+                val epLink: Element = epEl.selectFirst("a[href*='/episodios/'], div.episodiotitle a, h3 a") ?: return@forEach
+                val epHref: String = fixUrlNull(epLink.attr("href").trim()) ?: return@forEach
                 if (!seenUrls.add(epHref)) return@forEach
 
-                val epName = epEl.selectFirst("h3, div.episodiotitle")?.text()?.trim()
-                    ?.ifBlank { epLink.text().trim() } ?: epLink.text().trim()
-                val epNumText = epEl.selectFirst("div.numerando")?.text()?.substringAfter("-")?.trim()
-                    ?: Regex("""(\d+)""").find(epName)?.groupValues?.get(1)
-                val epNum = epNumText?.toIntOrNull()
-                val epThumb = fixUrlNull(
-                    epEl.selectFirst("img")?.let { it.attr("data-src").ifBlank { it.attr("src") } }
-                )
+                val epHeading: String = epEl.safeText("h3, div.episodiotitle")
+                val epLinkText: String = epLink.text().trim()
+                val epName: String = when {
+                    epHeading.isNotBlank() -> epHeading
+                    epLinkText.isNotBlank() -> epLinkText
+                    else -> "Episódio"
+                }
+
+                val numerandoText: String = epEl.safeText("div.numerando").substringAfter("-").trim()
+                val epNumText: String? = if (numerandoText.isNotBlank()) {
+                    numerandoText
+                } else {
+                    Regex("""(\d+)""").find(epName)?.groupValues?.getOrNull(1)
+                }
+                val epNum: Int? = epNumText?.toIntOrNull()
+
+                val epThumb: String? = epEl.selectFirst("img")?.let { img ->
+                    val dSrc: String = img.attr("data-src").trim()
+                    val sAttr: String = img.attr("src").trim()
+                    val chosen: String = if (dSrc.isNotBlank()) dSrc else sAttr
+                    chosen.ifBlank { null }?.let { fixUrlNull(it) }
+                }
 
                 episodes.add(
                     newEpisode(epHref) {
@@ -117,10 +156,10 @@ class AnRollProvider : MainAPI() {
 
         if (episodes.isEmpty()) {
             targetDoc.select("a[href*='/episodios/']").forEach { epLink ->
-                val epHref = fixUrlNull(epLink.attr("href")) ?: return@forEach
+                val epHref: String = fixUrlNull(epLink.attr("href").trim()) ?: return@forEach
                 if (!seenUrls.add(epHref)) return@forEach
-                val epName = epLink.text().trim().ifBlank { "Episódio" }
-                val epNum = Regex("""(\d+)""").find(epName)?.groupValues?.get(1)?.toIntOrNull()
+                val epName: String = epLink.text().trim().ifBlank { "Episódio" }
+                val epNum: Int? = Regex("""(\d+)""").find(epName)?.groupValues?.getOrNull(1)?.toIntOrNull()
                 episodes.add(
                     newEpisode(epHref) {
                         this.name = epName
@@ -184,10 +223,10 @@ class AnRollProvider : MainAPI() {
 
         var emitted = false
         playerOptions.amap { option ->
-            val post = option.attr("data-post")
-            val nume = option.attr("data-nume")
-            val type = option.attr("data-type").ifBlank { "tv" }
-            val serverLabel = option.selectFirst("span.title")?.text()?.trim() ?: ("Fonte " + nume)
+            val post = option.attr("data-post").trim()
+            val nume = option.attr("data-nume").trim()
+            val type = option.attr("data-type").trim().ifBlank { "tv" }
+            val serverLabel = option.safeText("span.title").ifBlank { "Fonte $nume" }
 
             if (post.isBlank() || nume.isBlank() || nume.equals("trailer", ignoreCase = true)) return@amap
 
