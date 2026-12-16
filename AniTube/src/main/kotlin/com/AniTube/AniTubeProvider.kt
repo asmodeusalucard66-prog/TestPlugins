@@ -171,7 +171,7 @@ class AniTube : MainAPI() {
         }
     }
 
-    override suspend fun loadLinks(
+        override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
         subtitleCallback: (SubtitleFile) -> Unit,
@@ -181,20 +181,25 @@ class AniTube : MainAPI() {
         val doc = app.get(pageUrl, headers = mapOf("User-Agent" to browserUa)).document
 
         var found = false
-        val bgRegex = Regex("""https?://[^/]+/([A-Za-z0-9+/=_-]+)/(\d+)/bg\.mp4""")
         val bloggerRegex = Regex("""https?://[^"'\s<>\\]*blogger\.com/video\.g\?[^"'\s<>\\]+""")
 
-        val iframes = doc.select("#blog1 iframe[src], #blog2 iframe[src], .pagEpiAbasContainer iframe[src], iframe.metaframe[src]")
+        val iframes = doc.select("iframe[src]")
         for (iframe in iframes) {
             val iframeUrl = normalizeUrl(iframe.attr("src")) ?: continue
-            val bgMatch = bgRegex.find(iframeUrl)
-            if (bgMatch != null) {
-                val b64 = bgMatch.groupValues[1]
-                val epIdx = bgMatch.groupValues[2].toIntOrNull() ?: 0
+            if (iframeUrl.contains("/bg.mp4")) {
+                val beforeBg = iframeUrl.substringBefore("/bg.mp4")
+                val epIdx = beforeBg.substringAfterLast("/").toIntOrNull() ?: 0
+                val withoutIdx = beforeBg.substringBeforeLast("/")
+                val b64 = withoutIdx.substringAfter("://").substringAfter("/")
+
                 val blogUrl = try {
                     String(Base64.decode(b64, Base64.DEFAULT), Charsets.UTF_8).trim()
                 } catch (_: Exception) {
-                    ""
+                    try {
+                        String(Base64.decode(b64, Base64.URL_SAFE), Charsets.UTF_8).trim()
+                    } catch (_: Exception) {
+                        ""
+                    }
                 }
 
                 if (blogUrl.startsWith("http")) {
@@ -205,7 +210,12 @@ class AniTube : MainAPI() {
                     }
 
                     val bloggerUrls = bloggerRegex.findAll(blogHtml)
-                        .map { it.value.replace("&amp;", "&").replace("\\/", "/") }
+                        .map {
+                            it.value
+                                .replace("&amp;", "&")
+                                .replace("\\/", "/")
+                                .replace("draft." + "blogger.com", "www." + "blogger.com")
+                        }
                         .toList()
 
                     val targetBlogger = bloggerUrls.getOrNull(epIdx) ?: bloggerUrls.firstOrNull()
