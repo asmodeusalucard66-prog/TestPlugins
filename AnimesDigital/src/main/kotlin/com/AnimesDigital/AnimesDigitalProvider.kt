@@ -3,6 +3,7 @@ package com.AnimesDigital
 import android.util.Base64
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
+import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 import java.net.URLDecoder
 import java.net.URLEncoder
@@ -21,17 +22,40 @@ class AnimesDigital : MainAPI() {
     private val browserUa =
         "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Mobile Safari/537.36"
 
+    private fun baseHeaders(
+        referer: String = "$mainUrl/",
+        cookie: String? = null
+    ): MutableMap<String, String> = mutableMapOf(
+        "User-Agent" to browserUa,
+        "Referer" to referer,
+        "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+        "Accept-Language" to "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7"
+    ).apply {
+        if (!cookie.isNullOrBlank()) put("Cookie", cookie)
+    }
+
     private fun originOf(url: String): String =
         Regex("""^(https?://[^/]+)""").find(url)?.groupValues?.getOrNull(1) ?: mainUrl
 
-    private fun normalizeUrl(raw: String?): String? {
+    private fun normalizeUrl(raw: String?, base: String = mainUrl): String? {
         if (raw.isNullOrBlank()) return null
-        val t = raw.trim()
+        val t = raw
+            .replace("\\/", "/")
+            .replace("&amp;", "&")
+            .replace("\\u0026", "&")
+            .trim()
+            .trim('"', '\'', '(', ')')
+
+        if (t.isBlank() || t.startsWith("javascript:", true) || t.startsWith("data:", true) || t.startsWith("blob:", true)) {
+            return null
+        }
+
+        val hostBase = Regex("""^(https?://[^/]+)""").find(base)?.groupValues?.getOrNull(1) ?: mainUrl
         return when {
-            t.startsWith("http://") || t.startsWith("https://") -> t
+            t.startsWith("http://", true) || t.startsWith("https://", true) -> t
             t.startsWith("//") -> "https:$t"
-            t.startsWith("/") -> "$mainUrl$t"
-            else -> "$mainUrl/$t"
+            t.startsWith("/") -> "$hostBase$t"
+            else -> "$hostBase/$t"
         }
     }
 
@@ -45,21 +69,28 @@ class AnimesDigital : MainAPI() {
 
     private fun decodeBase64Flexible(raw: String): String? {
         return try {
-            val normalized = raw.trim().replace('-', '+').replace('_', '/')
-            if (normalized.isBlank()) return null
+            val cleaned = raw.trim().substringBefore("?").substringBefore("&")
+            if (cleaned.isBlank()) return null
+            val normalized = cleaned.replace('-', '+').replace('_', '/')
             val padLen = (4 - (normalized.length % 4)) % 4
             val padded = normalized + "=".repeat(padLen)
             val decoded = String(Base64.decode(padded, Base64.DEFAULT), Charsets.UTF_8).trim()
-            if (decoded.startsWith("http")) decoded else null
+            if (decoded.startsWith("http://", true) || decoded.startsWith("https://", true)) decoded else null
         } catch (_: Exception) {
             null
         }
     }
 
     private fun decodeAnimesDigitalUrl(src: String): String? {
-        val afterHost = src.substringAfter("animesdigital.org/", "")
-        val b64Part = afterHost.substringBefore("/", "")
-        return decodeBase64Flexible(b64Part)
+        if (!src.contains("animesdigital", ignoreCase = true)) return null
+        val afterSlash = src.substringAfter("/", "")
+        // Procura segmento Base64 longo (ex: aHR0...) em qualquer posição do path
+        for (part in afterSlash.split("/")) {
+            if (part.length >= 16 && part.matches(Regex("""[A-Za-z0-9+/_=-]+"""))) {
+                decodeBase64Flexible(part)?.let { return it }
+            }
+        }
+        return null
     }
 
     private fun extractParamDUrl(src: String): String? {
@@ -70,10 +101,58 @@ class AnimesDigital : MainAPI() {
             val encoded = dParam.substringAfter("=", "").trim()
             if (encoded.isBlank()) return null
             val decoded = URLDecoder.decode(encoded, "UTF-8").trim()
-            if (decoded.startsWith("http")) decoded else null
+            decodeBase64Flexible(decoded) ?: decoded.takeIf { it.startsWith("http", ignoreCase = true) }
         } catch (_: Exception) {
             null
         }
+    }
+
+    // Desempacota eval(function(p,a,c,k,e,d){...}('...',a,c,'...'.split('|')))
+    private fun unpackJs(code: String): String {
+        val regex = Regex(
+            """eval\s*\(\s*function\s*\(\s*p\s*,\s*a\s*,\s*c\s*,\s*k\s*,\s*e\s*,.*?\)\s*\{\s*.*?\}\s*\(\s*'(.*?)'\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*'(.*?)'\.split\s*\(\s*'\|'\s*\)""",
+            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
+        )
+        var current = code
+        repeat(2) {
+            val match = regex.find(current) ?: return@repeat
+            var payload = match.groupValues[1]
+            val radix = match.groupValues[2].toIntOrNull() ?: return@repeat
+            val count = match.groupValues[3].toIntOrNull() ?: return@repeat
+            val symtab = match.groupValues[4].split("|")
+
+            fun toBase(num: Int, base: Int): String {
+                if (base <= 1) return num.toString()
+                val chars = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                var n = num
+                val sb = StringBuilder()
+                do {
+                    sb.append(chars[n % base])
+                    n /= base
+                } while (n > 0)
+                return sb.reverse().toString()
+            }
+
+            for (i in count - 1 downTo 0) {
+                val word = symtab.getOrNull(i)
+                if (!word.isNullOrEmpty()) {
+                    val token = toBase(i, radix)
+                    payload = payload.replace(Regex("""\b${Regex.escape(token)}\b"""), Regex.escapeReplacement(word))
+                }
+            }
+            current = current.replace(match.value, payload)
+        }
+        return current
+    }
+
+    private fun isValidMediaUrl(url: String): Boolean {
+        val lower = url.lowercase()
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false
+        if (lower.contains("example.com") || lower.contains("localhost") || lower.contains("127.0.0.1")) return false
+        if (lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png") || lower.endsWith(".webp") || lower.endsWith(".gif")) {
+            return false
+        }
+        return lower.contains(".m3u8") || lower.contains(".mp4") || lower.contains("/videoplayback") || lower.contains("googlevideo")
     }
 
     private fun Element.toAnimeCard(): SearchResponse? {
@@ -126,7 +205,7 @@ class AnimesDigital : MainAPI() {
             "$mainUrl${request.data}"
         }
 
-        val doc = app.get(url).document
+        val doc = app.get(url, headers = baseHeaders()).document
         val items = doc.select(".itemA, .ani_loop_item, .mItems .mItem, article, a[href*=/video/], a[href*=/anime/]")
             .mapNotNull { it.toAnimeCard() }
             .distinctBy { it.url }
@@ -138,7 +217,7 @@ class AnimesDigital : MainAPI() {
         val clean = query.trim()
         if (clean.isBlank()) return emptyList()
         val encoded = URLEncoder.encode(clean, "UTF-8")
-        val doc = app.get("$mainUrl/?s=$encoded").document
+        val doc = app.get("$mainUrl/?s=$encoded", headers = baseHeaders()).document
 
         return doc.select(".itemA, .ani_loop_item, .mItems .mItem, article, a[href*=/video/], a[href*=/anime/]")
             .mapNotNull { it.toAnimeCard() }
@@ -147,7 +226,7 @@ class AnimesDigital : MainAPI() {
 
     override suspend fun load(url: String): LoadResponse? {
         val cleanUrl = normalizeUrl(url) ?: return null
-        val doc = app.get(cleanUrl).document
+        val doc = app.get(cleanUrl, headers = baseHeaders()).document
 
         val rawTitle = doc.selectFirst("h1.entry-title, .dados h1, h1, .mHeader h1")?.text()?.trim()
             ?.takeIf { it.isNotBlank() }
@@ -171,7 +250,7 @@ class AnimesDigital : MainAPI() {
             "a[href*=/video/], a[title*=Episódio], a[title*=Episodio]"
         )
         for (a in epAnchors) {
-            val epHref = normalizeUrl(a.attr("href")) ?: continue
+            val epHref = normalizeUrl(a.attr("href"), cleanUrl) ?: continue
             if (epHref == cleanUrl || epHref.contains("#") || !seenUrls.add(epHref)) continue
 
             val epText = a.attr("title").ifBlank { a.text() }.trim()
@@ -214,111 +293,155 @@ class AnimesDigital : MainAPI() {
         callback: (ExtractorLink) -> Unit
     ): Boolean {
         val pageUrl = normalizeUrl(data) ?: return false
-        val doc = try {
-            app.get(pageUrl).document
+        val pageResp = try {
+            app.get(pageUrl, headers = baseHeaders("$mainUrl/"))
         } catch (_: Exception) {
             return false
         }
 
-        var found = false
-        val seenStreams = mutableSetOf<String>()
+        val pageCookie = pageResp.headers["Set-Cookie"]
+            ?.split(";")?.firstOrNull()?.takeIf { it.isNotBlank() }
+        val doc = pageResp.document
 
-        suspend fun emitStream(rawUrl: String, referer: String, label: String, isFhd: Boolean) {
-            val clean = normalizeUrl(rawUrl.replace("\\/", "/").replace("&amp;", "&")) ?: return
+        val fhdLinks = mutableListOf<ExtractorLink>()
+        val otherLinks = mutableListOf<ExtractorLink>()
+        val seenStreams = mutableSetOf<String>()
+        val visitedPages = mutableSetOf<String>()
+
+        suspend fun emitStream(
+            rawUrl: String,
+            referer: String,
+            label: String,
+            isFhd: Boolean,
+            cookie: String? = pageCookie
+        ) {
+            val clean = normalizeUrl(rawUrl, referer) ?: return
+            if (!isValidMediaUrl(clean)) return
             if (!seenStreams.add(clean)) return
 
             val isM3u8 = clean.contains(".m3u8", ignoreCase = true) || clean.contains("m3u8", ignoreCase = true)
             val origin = originOf(referer)
-            found = true
+            val streamHeaders = mutableMapOf(
+                "User-Agent" to browserUa,
+                "Referer" to referer,
+                "Origin" to origin
+            ).apply {
+                if (!cookie.isNullOrBlank()) put("Cookie", cookie)
+            }
 
-            callback.invoke(
-                newExtractorLink(
-                    source = name,
-                    name = "$name $label",
-                    url = clean,
-                    type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
-                ) {
-                    this.referer = referer
-                    this.quality = if (isFhd) Qualities.P1080.value else Qualities.Unknown.value
-                    this.headers = mapOf(
-                        "User-Agent" to browserUa,
-                        "Referer" to referer,
-                        "Origin" to origin
-                    )
-                }
-            )
+            val link = newExtractorLink(
+                source = name,
+                name = "$name $label",
+                url = clean,
+                type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+            ) {
+                this.referer = referer
+                this.quality = if (isFhd) Qualities.P1080.value else Qualities.Unknown.value
+                this.headers = streamHeaders
+            }
+
+            if (isFhd) fhdLinks.add(link) else otherLinks.add(link)
         }
 
-        val mediaRegex = Regex("""https?://[^\s"'<>\\]+?\.(?:m3u8|mp4)(?:\?[^\s"'<>\\]*)?""", RegexOption.IGNORE_CASE)
+        val mediaRegex = Regex(
+            """https?://[^\s"'<>\\]+?\.(?:m3u8|mp4)(?:\?[^\s"'<>\\]*)?""",
+            RegexOption.IGNORE_CASE
+        )
+        val iframeSrcRegex = Regex(
+            """<iframe[^>]+(?:src|data-src)\s*=\s*["']([^"']+)["']""",
+            RegexOption.IGNORE_CASE
+        )
 
-        val iframes = doc.select(
+        suspend fun processPlayerUrl(rawPlayerUrl: String, referer: String, baseFhd: Boolean, depth: Int) {
+            if (depth > 2) return
+            var currentUrl = normalizeUrl(rawPlayerUrl, referer) ?: return
+            decodeAnimesDigitalUrl(currentUrl)?.let { currentUrl = it }
+            if (!visitedPages.add("$depth|$currentUrl")) return
+
+            val isFhd = baseFhd ||
+                currentUrl.contains("anivideo.net", ignoreCase = true) ||
+                currentUrl.contains("fhd", ignoreCase = true) ||
+                currentUrl.contains("1080", ignoreCase = true)
+            val label = if (isFhd) "Player FHD" else "Player 1"
+
+            extractParamDUrl(currentUrl)?.let { dUrl ->
+                val dFhd = isFhd || dUrl.contains("1080", ignoreCase = true) || dUrl.contains("fhd", ignoreCase = true)
+                emitStream(dUrl, currentUrl, if (dFhd) "Player FHD" else label, dFhd)
+            }
+
+            if (isValidMediaUrl(currentUrl)) {
+                emitStream(currentUrl, referer, label, isFhd)
+                return
+            }
+
+            val resp = try {
+                app.get(
+                    currentUrl,
+                    headers = baseHeaders(referer, pageCookie) + mapOf(
+                        "Origin" to originOf(referer),
+                        "Sec-Fetch-Dest" to "iframe",
+                        "Sec-Fetch-Mode" to "navigate",
+                        "Sec-Fetch-Site" to if (originOf(currentUrl) == originOf(referer)) "same-origin" else "cross-site"
+                    )
+                )
+            } catch (_: Exception) {
+                return
+            }
+
+            val finalUrl = resp.url.ifBlank { currentUrl }
+            val respCookie = resp.headers["Set-Cookie"]?.split(";")?.firstOrNull() ?: pageCookie
+            val rawHtml = resp.text
+            val unpacked = unpackJs(rawHtml)
+            val combinedText = "$rawHtml\n$unpacked".replace("\\/", "/")
+
+            extractParamDUrl(combinedText)?.let { htmlDUrl ->
+                val htmlFhd = isFhd || htmlDUrl.contains("1080", ignoreCase = true) || htmlDUrl.contains("fhd", ignoreCase = true)
+                emitStream(htmlDUrl, finalUrl, if (htmlFhd) "Player FHD" else label, htmlFhd, respCookie)
+            }
+
+            for (m in mediaRegex.findAll(combinedText)) {
+                val mediaUrl = m.value
+                val mediaFhd = isFhd || mediaUrl.contains("1080", ignoreCase = true) || mediaUrl.contains("fhd", ignoreCase = true)
+                emitStream(mediaUrl, finalUrl, if (mediaFhd) "Player FHD" else label, mediaFhd, respCookie)
+            }
+
+            // Segue iframes aninhados encontrados no HTML ou no JS desempacotado
+            val nestedDoc = Jsoup.parse(rawHtml, finalUrl)
+            val nestedFromDom = nestedDoc.select("iframe[src], iframe[data-src]")
+                .mapNotNull { it.attr("src").ifBlank { it.attr("data-src") } }
+            val nestedFromRegex = iframeSrcRegex.findAll(combinedText).map { it.groupValues[1] }
+
+            for (nextIframe in (nestedFromDom + nestedFromRegex).distinct()) {
+                processPlayerUrl(nextIframe, finalUrl, isFhd, depth + 1)
+            }
+
+            try {
+                loadExtractor(finalUrl, pageUrl, subtitleCallback) { ex ->
+                    val exFhd = isFhd || ex.quality >= Qualities.P1080.value ||
+                        ex.name.contains("FHD", ignoreCase = true) || ex.name.contains("1080", ignoreCase = true)
+                    if (exFhd) fhdLinks.add(ex) else otherLinks.add(ex)
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        val initialIframes = doc.select(
             "#blog2 iframe, #blog1 iframe, .pagEpiAbasContainer iframe, " +
             ".player iframe, .tab-video iframe, .post-body iframe, iframe.metaframe"
         )
 
-        for (iframe in iframes) {
-            val rawSrc = iframe.attr("src").ifBlank { iframe.attr("data-src") }
-            var currentUrl = normalizeUrl(rawSrc) ?: continue
-
-            decodeAnimesDigitalUrl(currentUrl)?.let { decoded ->
-                currentUrl = decoded
-            }
-
-            val isFhd = iframe.parents().any { it.id() == "blog2" } ||
-                currentUrl.contains("anivideo.net", ignoreCase = true) ||
-                currentUrl.contains("fhd", ignoreCase = true)
-            val label = if (isFhd) "Player FHD" else "Player 1"
-
-            extractParamDUrl(currentUrl)?.let { dUrl ->
-                val dIsFhd = isFhd || dUrl.contains("1080", ignoreCase = true) || dUrl.contains("fhd", ignoreCase = true)
-                emitStream(dUrl, currentUrl, if (dIsFhd) "Player FHD" else label, dIsFhd)
-            }
-
-            if (currentUrl.contains(".m3u8", ignoreCase = true) || currentUrl.contains(".mp4", ignoreCase = true)) {
-                emitStream(currentUrl, pageUrl, label, isFhd)
-            }
-
-            val iframeHeaders = mapOf(
-                "User-Agent" to browserUa,
-                "Referer" to pageUrl,
-                "Origin" to originOf(pageUrl),
-                "Sec-Fetch-Dest" to "iframe",
-                "Sec-Fetch-Mode" to "navigate",
-                "Sec-Fetch-Site" to if (currentUrl.contains("animesdigital", ignoreCase = true)) "same-origin" else "cross-site"
-            )
-
-            val iframeHtml = try {
-                app.get(currentUrl, headers = iframeHeaders).text.replace("\\/", "/")
-            } catch (_: Exception) {
-                ""
-            }
-
-            if (iframeHtml.isNotBlank()) {
-                extractParamDUrl(iframeHtml)?.let { htmlDUrl ->
-                    val htmlDIsFhd = isFhd || htmlDUrl.contains("1080", ignoreCase = true) || htmlDUrl.contains("fhd", ignoreCase = true)
-                    emitStream(htmlDUrl, currentUrl, if (htmlDIsFhd) "Player FHD" else label, htmlDIsFhd)
-                }
-
-                for (m in mediaRegex.findAll(iframeHtml)) {
-                    val mediaUrl = m.value
-                    val mediaIsFhd = isFhd || mediaUrl.contains("1080", ignoreCase = true) || mediaUrl.contains("fhd", ignoreCase = true)
-                    emitStream(mediaUrl, currentUrl, if (mediaIsFhd) "Player FHD" else label, mediaIsFhd)
-                }
-            }
-
-            val extracted = try {
-                loadExtractor(currentUrl, pageUrl, subtitleCallback) { link ->
-                    found = true
-                    callback.invoke(link)
-                }
-            } catch (_: Exception) {
-                false
-            }
-            if (extracted) {
-                found = true
-            }
+        for (iframe in initialIframes) {
+            val rawSrc = iframe.attr("src").ifBlank { iframe.attr("data-src") } ?: continue
+            val isFhd = iframe.parents().any { it.id() == "blog2" }
+            processPlayerUrl(rawSrc, pageUrl, isFhd, depth = 0)
         }
 
-        return found
+        val ordered = fhdLinks + otherLinks
+        if (ordered.isEmpty()) return false
+
+        for (link in ordered) {
+            callback.invoke(link)
+        }
+        return true
     }
 }
