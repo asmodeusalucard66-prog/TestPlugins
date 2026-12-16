@@ -6,6 +6,7 @@ import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
 import org.jsoup.nodes.Element
 import java.net.URLDecoder
+import java.util.concurrent.atomic.AtomicBoolean
 
 class AnRollProvider : MainAPI() {
     override var mainUrl = "https://anroll.cc"
@@ -19,13 +20,13 @@ class AnRollProvider : MainAPI() {
 
     private val defaultHeaders = mapOf(
         "User-Agent" to userAgent,
-        "Referer" to "$mainUrl/"
+        "Referer" to mainUrl + "/"
     )
 
     override val mainPage = mainPageOf(
-        "$mainUrl/streamers/page/" to "Animes & Streamers",
-        "$mainUrl/episodios/page/" to "Últimos Episódios",
-        "$mainUrl/filmes/page/" to "Filmes"
+        mainUrl + "/streamers/page/" to "Animes & Streamers",
+        mainUrl + "/episodios/page/" to "Últimos Episódios",
+        mainUrl + "/filmes/page/" to "Filmes"
     )
 
     private fun Element.safeText(cssQuery: String): String {
@@ -49,7 +50,7 @@ class AnRollProvider : MainAPI() {
 
     override suspend fun search(query: String): List<SearchResponse> {
         val encodedQuery = query.trim().replace(" ", "+")
-        val url = "$mainUrl/?s=$encodedQuery"
+        val url = mainUrl + "/?s=" + encodedQuery
         val doc = app.get(url, headers = defaultHeaders).document
         return doc.select("div.result-item article, article.item").mapNotNull { it.toSearchResult() }
     }
@@ -222,6 +223,71 @@ class AnRollProvider : MainAPI() {
         return runCatching { mapper.readValue(clean, clazz) }.getOrNull()
     }
 
+    private suspend fun extractDirectBlogger(
+        realToken: String,
+        referer: String,
+        serverLabel: String,
+        callback: (ExtractorLink) -> Unit
+    ): Boolean {
+        val bloggerBase = "https://www.blogger.com"
+        val bloggerUrl = bloggerBase + "/video.g?token=" + realToken
+        val res = app.get(
+            bloggerUrl,
+            headers = mapOf(
+                "User-Agent" to userAgent,
+                "Referer" to referer
+            )
+        )
+        val html = res.text
+        val cookieHeader = res.cookies.entries.joinToString("; ") { it.key + "=" + it.value }
+
+        val streamRegex = Regex(""""play_url"\s*:\s*"([^"]+)"[^}]*?"format_id"\s*:\s*(\d+)""")
+        val matches = streamRegex.findAll(html).toList()
+        if (matches.isEmpty()) return false
+
+        var found = false
+        matches.forEach { match ->
+            val rawUrl = match.groupValues[1]
+                .replace("\\u003d", "=")
+                .replace("\\u0026", "&")
+                .replace("\\/", "/")
+            val fmt = match.groupValues[2].toIntOrNull() ?: 18
+            val quality = when (fmt) {
+                22 -> Qualities.P720.value
+                37 -> Qualities.P1080.value
+                18 -> Qualities.P360.value
+                else -> Qualities.Unknown.value
+            }
+            val qLabel = when (fmt) {
+                22 -> "720p"
+                37 -> "1080p"
+                18 -> "360p"
+                else -> "SD"
+            }
+
+            if (rawUrl.startsWith("http")) {
+                callback.invoke(
+                    newExtractorLink(
+                        source = this.name,
+                        name = name + " - " + serverLabel + " (" + qLabel + ")",
+                        url = rawUrl,
+                        type = ExtractorLinkType.VIDEO
+                    ) {
+                        this.referer = bloggerBase + "/"
+                        this.quality = quality
+                        this.headers = buildMap {
+                            put("User-Agent", userAgent)
+                            put("Referer", bloggerBase + "/")
+                            if (cookieHeader.isNotBlank()) put("Cookie", cookieHeader)
+                        }
+                    }
+                )
+                found = true
+            }
+        }
+        return found
+    }
+
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
@@ -234,17 +300,17 @@ class AnRollProvider : MainAPI() {
         val playerOptions = doc.select("li.dooplay_player_option")
         if (playerOptions.isEmpty()) return false
 
-        var emitted = false
+        val emitted = AtomicBoolean(false)
         playerOptions.amap { option ->
             val post = option.attr("data-post").trim()
             val nume = option.attr("data-nume").trim()
             val type = option.attr("data-type").trim().ifBlank { "tv" }
             val rawServerLabel = option.safeText("span.title")
-            val serverLabel = if (rawServerLabel.isNotBlank()) rawServerLabel else "Fonte $nume"
+            val serverLabel = if (rawServerLabel.isNotBlank()) rawServerLabel else ("Fonte " + nume)
 
             if (post.isBlank() || nume.isBlank() || nume.equals("trailer", ignoreCase = true)) return@amap
 
-            val apiUrl = "$mainUrl/wp-json/dooplayer/v2/$post/$type/$nume"
+            val apiUrl = mainUrl + "/wp-json/dooplayer/v2/" + post + "/" + type + "/" + nume
             val rawApiText = app.get(
                 apiUrl,
                 headers = epHeaders + ("X-Requested-With" to "XMLHttpRequest")
@@ -259,6 +325,9 @@ class AnRollProvider : MainAPI() {
                     ?.let { URLDecoder.decode(it, "UTF-8") }
 
                 if (!sourceToken.isNullOrBlank()) {
+                    val playerPage = app.get(embedUrl, headers = epHeaders)
+                    val sessionCookies = playerPage.cookies
+
                     val ajaxHeaders = mapOf(
                         "User-Agent" to userAgent,
                         "Referer" to embedUrl,
@@ -267,8 +336,9 @@ class AnRollProvider : MainAPI() {
                     )
 
                     val rawAjaxText = app.post(
-                        "$mainUrl/wp-admin/admin-ajax.php",
+                        mainUrl + "/wp-admin/admin-ajax.php",
                         headers = ajaxHeaders,
+                        cookies = sessionCookies,
                         data = mapOf(
                             "action" to "decode_blogger_video",
                             "token" to sourceToken
@@ -284,41 +354,41 @@ class AnRollProvider : MainAPI() {
                             callback.invoke(
                                 newExtractorLink(
                                     source = this.name,
-                                    name = "$name - $serverLabel (${q}p)",
+                                    name = name + " - " + serverLabel + " (" + q + "p)",
                                     url = video.src!!,
                                     type = ExtractorLinkType.VIDEO
                                 ) {
-                                    this.referer = "$mainUrl/"
+                                    this.referer = mainUrl + "/"
                                     this.quality = q
                                     this.headers = mapOf(
                                         "User-Agent" to userAgent,
-                                        "Referer" to "$mainUrl/"
+                                        "Referer" to mainUrl + "/"
                                     )
                                 }
                             )
-                            emitted = true
+                            emitted.set(true)
                         }
                         return@amap
                     }
 
-                    runCatching {
+                    val decodedSuccess = runCatching {
                         val b64 = sourceToken.replace(" ", "+")
                         val decoded = String(Base64.decode(b64, Base64.DEFAULT), Charsets.UTF_8)
                         val realToken = decoded.reversed()
-                        val bloggerHost = "https://blogger.com"
-                        val bloggerIframe = "$bloggerHost/video.g?token=$realToken"
-                        if (loadExtractor(bloggerIframe, embedUrl, subtitleCallback, callback)) {
-                            emitted = true
-                        }
+                        extractDirectBlogger(realToken, embedUrl, serverLabel, callback)
+                    }.getOrDefault(false)
+
+                    if (decodedSuccess) {
+                        emitted.set(true)
                     }
                 }
             } else {
                 if (loadExtractor(embedUrl, data, subtitleCallback, callback)) {
-                    emitted = true
+                    emitted.set(true)
                 }
             }
         }
 
-        return emitted
+        return emitted.get()
     }
 }
