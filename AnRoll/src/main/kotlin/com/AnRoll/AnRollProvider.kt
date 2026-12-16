@@ -1,4 +1,4 @@
-package com.lagradost.cloudstream3.animeproviders
+package com.AnRoll
 
 import android.util.Base64
 import com.fasterxml.jackson.annotation.JsonProperty
