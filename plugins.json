@@ -42,10 +42,10 @@
     },
     {
         "iconUrl": "https://animesdigital.org",
-        "fileHash": "sha256-e010cd69685b2f776574b6d632abb92e186c71fbca944150c379db34bbbddec7",
+        "fileHash": "sha256-d1784029ca714103ed22988ccda2e81a43ca1aafff7c1d319957a32124958ba0",
         "apiVersion": 1,
         "repositoryUrl": "https://github.com/asmodeusalucard66-prog/TestPlugins",
-        "fileSize": 22787,
+        "fileSize": 29035,
         "status": 1,
         "language": "pt-br",
         "authors": [
