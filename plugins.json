@@ -42,10 +42,10 @@
     },
     {
         "iconUrl": "https://animesdigital.org",
-        "fileHash": "sha256-d7af7cd053f0eb5de48c84fae24a7cfd80ae6c3f4beb1ed51b4a1ab12cc86e58",
+        "fileHash": "sha256-5b44d20eb2f829c291b3a6de17e1332490678af2c023ed8f5d3a25228dffca61",
         "apiVersion": 1,
         "repositoryUrl": "https://github.com/asmodeusalucard66-prog/TestPlugins",
-        "fileSize": 18439,
+        "fileSize": 24115,
         "status": 1,
         "language": "pt-br",
         "authors": [
@@ -104,7 +104,7 @@
     },
     {
         "iconUrl": "https://upload.wikimedia.org/wikipedia/commons/2/2f/Korduene_Logo.png",
-        "fileHash": "sha256-edddf7f5e1625e953211548cba7f7c3d68c4ee1ffa26b8b1a3717c64ab453209",
+        "fileHash": "sha256-bd9774120857509326ddd9015467b2e3cb22fa5333c39596689e202666609f0e",
         "apiVersion": 1,
         "repositoryUrl": "https://github.com/asmodeusalucard66-prog/TestPlugins",
         "fileSize": 39236,
