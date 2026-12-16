@@ -14,15 +14,18 @@ class AnRollProvider : MainAPI() {
     override var lang = "pt-br"
     override val supportedTypes = setOf(TvType.Anime, TvType.AnimeMovie, TvType.OVA)
 
+    private val userAgent =
+        "Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
     private val defaultHeaders = mapOf(
-        "User-Agent" to "Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
-        "Referer" to mainUrl + "/"
+        "User-Agent" to userAgent,
+        "Referer" to "$mainUrl/"
     )
 
     override val mainPage = mainPageOf(
-        mainUrl + "/episodios/page/" to "Últimos Episódios",
-        mainUrl + "/animes/page/" to "Animes Recentes",
-        mainUrl + "/filmes/page/" to "Filmes"
+        "$mainUrl/streamers/page/" to "Animes & Streamers",
+        "$mainUrl/episodios/page/" to "Últimos Episódios",
+        "$mainUrl/filmes/page/" to "Filmes"
     )
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
@@ -34,14 +37,14 @@ class AnRollProvider : MainAPI() {
 
     override suspend fun search(query: String): List<SearchResponse> {
         val encodedQuery = query.trim().replace(" ", "+")
-        val url = mainUrl + "/?s=" + encodedQuery
+        val url = "$mainUrl/?s=$encodedQuery"
         val doc = app.get(url, headers = defaultHeaders).document
         return doc.select("div.result-item article, article.item").mapNotNull { it.toSearchResult() }
     }
 
     private fun Element.toSearchResult(): SearchResponse? {
-        val titleEl = selectFirst("div.data h3 a, div.title a, h3 a") ?: return null
-        val title = titleEl.text().trim()
+        val titleEl = selectFirst("div.data h3 a, div.title a, h3 a, a[title]") ?: return null
+        val title = titleEl.text().trim().ifBlank { titleEl.attr("title").trim() }
         val href = fixUrlNull(titleEl.attr("href")) ?: return null
         val posterEl = selectFirst("div.poster img, div.thumbnail img, img")
         val rawPoster = posterEl?.attr("data-src")?.ifBlank { posterEl.attr("src") }
@@ -57,7 +60,9 @@ class AnRollProvider : MainAPI() {
     override suspend fun load(url: String): LoadResponse? {
         val doc = app.get(url, headers = defaultHeaders).document
 
-        val parentAnimeUrl = doc.selectFirst("div.pag_episodes a[href*='/animes/'], a.btn-todos")?.attr("href")
+        val parentAnimeUrl = doc.selectFirst(
+            "div.pag_episodes a[href*='/streamers/'], div.pag_episodes a[href*='/animes/'], a.btn-todos"
+        )?.attr("href")
         val targetDoc = if (url.contains("/episodios/") && !parentAnimeUrl.isNullOrBlank()) {
             app.get(fixUrl(parentAnimeUrl), headers = defaultHeaders).document
         } else {
@@ -74,15 +79,23 @@ class AnRollProvider : MainAPI() {
         val tags = targetDoc.select("div.sgeneros a").map { it.text().trim() }
 
         val episodes = mutableListOf<Episode>()
-        targetDoc.select("div#seasons div.se-c").forEach { seasonBlock ->
+        val seenUrls = mutableSetOf<String>()
+
+        targetDoc.select("div#seasons div.se-c, div.se-c").forEach { seasonBlock ->
             val seasonNum = seasonBlock.selectFirst("span.se-t")?.text()?.trim()?.toIntOrNull() ?: 1
-            seasonBlock.select("ul.episodios li").forEach { epEl ->
-                val epLink = epEl.selectFirst("div.episodiotitle a") ?: return@forEach
+            seasonBlock.select("ul.episodios li, li").forEach { epEl ->
+                val epLink = epEl.selectFirst("a[href*='/episodios/'], div.episodiotitle a, h3 a") ?: return@forEach
                 val epHref = fixUrlNull(epLink.attr("href")) ?: return@forEach
-                val epName = epLink.text().trim()
+                if (!seenUrls.add(epHref)) return@forEach
+
+                val epName = epEl.selectFirst("h3, div.episodiotitle")?.text()?.trim()
+                    ?.ifBlank { epLink.text().trim() } ?: epLink.text().trim()
                 val epNumText = epEl.selectFirst("div.numerando")?.text()?.substringAfter("-")?.trim()
+                    ?: Regex("""(\d+)""").find(epName)?.groupValues?.get(1)
                 val epNum = epNumText?.toIntOrNull()
-                val epThumb = fixUrlNull(epEl.selectFirst("div.imagen img")?.attr("src"))
+                val epThumb = fixUrlNull(
+                    epEl.selectFirst("img")?.let { it.attr("data-src").ifBlank { it.attr("src") } }
+                )
 
                 episodes.add(
                     newEpisode(epHref) {
@@ -90,6 +103,22 @@ class AnRollProvider : MainAPI() {
                         this.season = seasonNum
                         this.episode = epNum
                         this.posterUrl = epThumb
+                    }
+                )
+            }
+        }
+
+        if (episodes.isEmpty()) {
+            targetDoc.select("a[href*='/episodios/']").forEach { epLink ->
+                val epHref = fixUrlNull(epLink.attr("href")) ?: return@forEach
+                if (!seenUrls.add(epHref)) return@forEach
+                val epName = epLink.text().trim().ifBlank { "Episódio" }
+                val epNum = Regex("""(\d+)""").find(epName)?.groupValues?.get(1)?.toIntOrNull()
+                episodes.add(
+                    newEpisode(epHref) {
+                        this.name = epName
+                        this.season = 1
+                        this.episode = epNum
                     }
                 )
             }
@@ -141,11 +170,12 @@ class AnRollProvider : MainAPI() {
         callback: (ExtractorLink) -> Unit
     ): Boolean {
         val epHeaders = defaultHeaders + ("Referer" to data)
-        val doc = app.get(data, headers = defaultHeaders).document
+        val doc = app.get(data, headers = epHeaders).document
 
         val playerOptions = doc.select("li.dooplay_player_option")
         if (playerOptions.isEmpty()) return false
 
+        var emitted = false
         playerOptions.amap { option ->
             val post = option.attr("data-post")
             val nume = option.attr("data-nume")
@@ -154,7 +184,7 @@ class AnRollProvider : MainAPI() {
 
             if (post.isBlank() || nume.isBlank() || nume.equals("trailer", ignoreCase = true)) return@amap
 
-            val apiUrl = mainUrl + "/wp-json/dooplayer/v2/" + post + "/" + type + "/" + nume
+            val apiUrl = "$mainUrl/wp-json/dooplayer/v2/$post/$type/$nume"
             val rawApiText = app.get(
                 apiUrl,
                 headers = epHeaders + ("X-Requested-With" to "XMLHttpRequest")
@@ -170,14 +200,14 @@ class AnRollProvider : MainAPI() {
 
                 if (!sourceToken.isNullOrBlank()) {
                     val ajaxHeaders = mapOf(
-                        "User-Agent" to defaultHeaders["User-Agent"]!!,
+                        "User-Agent" to userAgent,
                         "Referer" to embedUrl,
                         "Origin" to mainUrl,
                         "X-Requested-With" to "XMLHttpRequest"
                     )
 
                     val rawAjaxText = app.post(
-                        mainUrl + "/wp-admin/admin-ajax.php",
+                        "$mainUrl/wp-admin/admin-ajax.php",
                         headers = ajaxHeaders,
                         data = mapOf(
                             "action" to "decode_blogger_video",
@@ -194,14 +224,19 @@ class AnRollProvider : MainAPI() {
                             callback.invoke(
                                 newExtractorLink(
                                     source = this.name,
-                                    name = name + " - " + serverLabel + " (" + q + "p)",
+                                    name = "$name - $serverLabel (${q}p)",
                                     url = video.src!!,
                                     type = ExtractorLinkType.VIDEO
                                 ) {
-                                    this.referer = mainUrl + "/"
+                                    this.referer = "$mainUrl/"
                                     this.quality = q
+                                    this.headers = mapOf(
+                                        "User-Agent" to userAgent,
+                                        "Referer" to "$mainUrl/"
+                                    )
                                 }
                             )
+                            emitted = true
                         }
                         return@amap
                     }
@@ -210,15 +245,20 @@ class AnRollProvider : MainAPI() {
                         val b64 = sourceToken.replace(" ", "+")
                         val decoded = String(Base64.decode(b64, Base64.DEFAULT), Charsets.UTF_8)
                         val realToken = decoded.reversed()
-                        val bloggerHost = "https://www.blogger.com"
-                        val bloggerIframe = bloggerHost + "/video.g?token=" + realToken
-                        loadExtractor(bloggerIframe, embedUrl, subtitleCallback, callback)
+                        val bloggerHost = "https://blogger.com"
+                        val bloggerIframe = "$bloggerHost/video.g?token=$realToken"
+                        if (loadExtractor(bloggerIframe, embedUrl, subtitleCallback, callback)) {
+                            emitted = true
+                        }
                     }
                 }
             } else {
-                loadExtractor(embedUrl, data, subtitleCallback, callback)
+                if (loadExtractor(embedUrl, data, subtitleCallback, callback)) {
+                    emitted = true
+                }
             }
         }
-        return true
+
+        return emitted
     }
 }
