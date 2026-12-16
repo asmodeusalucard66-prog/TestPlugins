@@ -47,8 +47,12 @@ class AnRollProvider : MainAPI() {
         val title = titleEl.text().trim().ifBlank { titleEl.attr("title").trim() }
         val href = fixUrlNull(titleEl.attr("href")) ?: return null
         val posterEl = selectFirst("div.poster img, div.thumbnail img, img")
-        val rawPoster = posterEl?.attr("data-src")?.ifBlank { posterEl.attr("src") }
-        val poster = fixUrlNull(rawPoster)
+        val rawPoster: String? = posterEl?.let { el ->
+            el.attr("data-src")
+                .ifBlank { el.attr("src") }
+                .ifBlank { null }
+        }
+        val poster = rawPoster?.let { fixUrlNull(it) }
         val isDub = title.contains("Dublado", ignoreCase = true)
 
         return newAnimeSearchResponse(title, href, TvType.Anime) {
@@ -71,10 +75,13 @@ class AnRollProvider : MainAPI() {
 
         val title = targetDoc.selectFirst("div.sheader div.data h1, h1")?.text()?.trim() ?: return null
         val posterEl = targetDoc.selectFirst("div.sheader div.poster img, meta[property=og:image]")
-        val rawPoster = posterEl?.attr("content")?.ifBlank {
-            posterEl.attr("data-src").ifBlank { posterEl.attr("src") }
+        val rawPoster: String? = posterEl?.let { el ->
+            el.attr("content")
+                .ifBlank { el.attr("data-src") }
+                .ifBlank { el.attr("src") }
+                .ifBlank { null }
         }
-        val poster = fixUrlNull(rawPoster)
+        val poster = rawPoster?.let { fixUrlNull(it) }
         val plot = targetDoc.selectFirst("div.wp-content p, div#info p")?.text()?.trim()
         val tags = targetDoc.select("div.sgeneros a").map { it.text().trim() }
 
