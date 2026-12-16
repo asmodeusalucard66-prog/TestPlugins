@@ -103,6 +103,28 @@
         "name": "AniTube"
     },
     {
+        "iconUrl": "https://anroll.cc/wp-content/uploads/2026/05/favicon-anroll-pwa.png",
+        "fileHash": "sha256-0896e2a9789acfc190a0607dfba3931935da015e6493f1d722e5e8ab856bd569",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/asmodeusalucard66-prog/TestPlugins",
+        "fileSize": 21034,
+        "status": 1,
+        "language": "pt-br",
+        "authors": [
+            "SeuUsuario"
+        ],
+        "tvTypes": [
+            "Anime",
+            "AnimeMovie",
+            "OVA"
+        ],
+        "version": 1,
+        "internalName": "AnRoll",
+        "description": "AnRoll - Animes online dublados e legendados em HD",
+        "url": "https://raw.githubusercontent.com/asmodeusalucard66-prog/TestPlugins/builds/AnRoll.cs3",
+        "name": "AnRoll"
+    },
+    {
         "iconUrl": "https://upload.wikimedia.org/wikipedia/commons/2/2f/Korduene_Logo.png",
         "fileHash": "sha256-bd9774120857509326ddd9015467b2e3cb22fa5333c39596689e202666609f0e",
         "apiVersion": 1,
