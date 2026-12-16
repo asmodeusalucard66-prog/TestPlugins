@@ -104,10 +104,10 @@
     },
     {
         "iconUrl": "https://anroll.cc/wp-content/uploads/2026/05/favicon-anroll-pwa.png",
-        "fileHash": "sha256-e5263246e48efc6a8d86c3bd8643daa449f5a51a91e946fe354646da3536d098",
+        "fileHash": "sha256-c910f05bd465f13ce5edf86fc0838964b9adc48986b3069eaec9a0f797bacfdd",
         "apiVersion": 1,
         "repositoryUrl": "https://github.com/asmodeusalucard66-prog/TestPlugins",
-        "fileSize": 26789,
+        "fileSize": 22515,
         "status": 1,
         "language": "pt-br",
         "authors": [
