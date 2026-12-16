@@ -1,4 +1,4 @@
-package com.lagradost.cloudstream3.animeproviders
+package com.AnRoll
 import android.content.Context
 import com.lagradost.cloudstream3.plugins.CloudstreamPlugin
 import com.lagradost.cloudstream3.plugins.Plugin
