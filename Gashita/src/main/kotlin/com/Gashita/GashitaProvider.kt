@@ -565,11 +565,19 @@ class GashitaProvider : MainAPI() {
                         allowRedirects = false
                     ).text
 
+                    val coempDoc = Jsoup.parse(coempHtml, coempUrl)
+                    val iframePlayerSrc = coempDoc.selectFirst("iframe[src*=playerricas.php]")
+                        ?.attr("src")
+                        ?.trim()
+                        ?.replace("&amp;", "&")
+                        ?.let { fixUrlNull(it) ?: if (it.startsWith("http")) it else null }
+
                     val flatCoempHtml = coempHtml.replace(Regex("""[\r\n]+"""), " ")
 
-                    // Tenta achar playerricas.php ou algum stream direto no coempregos
-                    val playerUrl = Regex("""https?://[^"' <>&\\]+/playerricas\.php\?[^"' <>&\\]+""")
-                        .find(flatCoempHtml)?.value?.replace("&amp;", "&")
+                    // Tenta achar playerricas.php via iframe ou regex, ou algum stream direto no coempregos
+                    val playerUrl = iframePlayerSrc
+                        ?: Regex("""https?://[^"' <>&\\]+/playerricas\.php\?[^"' <>&\\]+""")
+                            .find(flatCoempHtml)?.value?.replace("&amp;", "&")
                     Log.d(logTag, "[$idx] playerUrl: $playerUrl")
 
                     if (playerUrl != null) {
