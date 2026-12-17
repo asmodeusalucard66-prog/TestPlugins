@@ -424,10 +424,10 @@ class GashitaProvider : MainAPI() {
             source = name,
             name = displayName,
             url = streamUrl,
-            referer = refererUrl,
-            quality = qualityVal,
-            isM3u8 = isHls
+            type = if (isHls) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
         ) {
+            this.referer = refererUrl
+            this.quality = qualityVal
             this.headers = mapOf(
                 "User-Agent" to userAgent,
                 "Referer" to refererUrl
