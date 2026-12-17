@@ -30,7 +30,7 @@ class GashitaProvider : MainAPI() {
         return runCatching {
             val bytes = input.toByteArray(Charsets.ISO_8859_1)
             val decoded = String(bytes, Charsets.UTF_8)
-            if (decoded.contains("")) input else decoded
+            if (decoded.contains("\uFFFD")) input else decoded
         }.getOrDefault(input)
     }
 
@@ -323,7 +323,7 @@ class GashitaProvider : MainAPI() {
         }
     }
 
-        override suspend fun loadLinks(
+    override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
         subtitleCallback: (SubtitleFile) -> Unit,
@@ -458,7 +458,7 @@ class GashitaProvider : MainAPI() {
                         type = if (finalUrl.contains(".m3u8", ignoreCase = true)) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
                     ) {
                         this.referer = "$mainUrl/"
-                        this.headers = mapOf("User-Agent" to userAgent)
+                        this.headers = mapOf("User-Agent" to userAgent, "Referer" to "$mainUrl/")
                         this.quality = quality
                     }
                 )
@@ -467,6 +467,50 @@ class GashitaProvider : MainAPI() {
             }
         }
 
+        if (!foundAny) {
+            val doc = Jsoup.parse(epHtml, data)
+            val fallbackUrls = buildList {
+                doc.select("video source[src], video[src]").forEach { el ->
+                    fixUrlNull(el.attr("src").trim())?.let { add(it) }
+                }
+                doc.select("meta[itemprop='contentURL'][content]").forEach { el ->
+                    fixUrlNull(el.attr("content").trim())?.let { add(it) }
+                }
+            }.distinct()
+
+            fallbackUrls.forEachIndexed { idx, videoUrl ->
+                val quality = when {
+                    videoUrl.contains("1080") || videoUrl.contains("fullhd", ignoreCase = true) || videoUrl.contains("/zful/") -> Qualities.P1080.value
+                    videoUrl.contains("720") || videoUrl.contains("hd", ignoreCase = true) || videoUrl.contains("/z333/") -> Qualities.P720.value
+                    videoUrl.contains("sd", ignoreCase = true) || videoUrl.contains("iphonec", ignoreCase = true) || videoUrl.contains("/ziphonec/") -> Qualities.P480.value
+                    else -> Qualities.Unknown.value
+                }
+                callback.invoke(
+                    newExtractorLink(
+                        source = name,
+                        name = "$name (Direto ${idx + 1})",
+                        url = videoUrl,
+                        type = if (videoUrl.contains(".m3u8", ignoreCase = true)) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+                    ) {
+                        this.referer = data
+                        this.headers = mapOf("User-Agent" to userAgent, "Referer" to data)
+                        this.quality = quality
+                    }
+                )
+                foundAny = true
+            }
+
+            doc.select("iframe[src]")
+                .mapNotNull { fixUrlNull(it.attr("src").trim()) }
+                .filterNot { it.contains("ads", ignoreCase = true) || it.contains("waust", ignoreCase = true) }
+                .distinct()
+                .forEach { iframeUrl ->
+                    if (loadExtractor(iframeUrl, data, subtitleCallback, callback)) {
+                        foundAny = true
+                    }
+                }
+        }
+
         return foundAny
     }
-    }
+}
