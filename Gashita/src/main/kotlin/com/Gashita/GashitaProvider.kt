@@ -51,7 +51,9 @@ class GashitaProvider : MainAPI() {
         "popads.net",
         "exoclick.com",
         "juicyads.com",
-        "pixverse_mp4_media"
+        "pixverse_mp4_media",
+        "errorfile.mp4",
+        "streamimage-error.png"
     )
 
     private fun isBlockedOrAdUrl(url: String): Boolean =
@@ -98,6 +100,7 @@ class GashitaProvider : MainAPI() {
             else "$baseUrl&$cleanSuffix"
         } else {
             if (cleanSuffix.startsWith("?")) baseUrl + cleanSuffix
+            else if (cleanSuffix.startsWith("&")) baseUrl + "?" + cleanSuffix.drop(1)
             else "$baseUrl?$cleanSuffix"
         }
     }
@@ -246,6 +249,8 @@ class GashitaProvider : MainAPI() {
                 ?.takeIf { it.isNotBlank() } ?: "Episódio"
 
             val poster: String? = fixUrlNull(firstDoc.selectFirst("meta[property=og:image]")?.attr("content"))
+            val isDubEp = startUrl.contains("dublado", ignoreCase = true) ||
+                epTitle.contains("dublado", ignoreCase = true)
             val ep = newEpisode(startUrl) {
                 this.name = epTitle
                 this.episode = Regex("""(\d+)""").find(epTitle)?.groupValues?.get(1)?.toIntOrNull() ?: 1
@@ -253,7 +258,10 @@ class GashitaProvider : MainAPI() {
 
             return newAnimeLoadResponse(epTitle, startUrl, TvType.Anime) {
                 this.posterUrl = poster
-                addEpisodes(DubStatus.Subbed, listOf(ep))
+                addEpisodes(
+                    if (isDubEp) DubStatus.Dubbed else DubStatus.Subbed,
+                    listOf(ep)
+                )
             }
         }
 
@@ -524,7 +532,6 @@ class GashitaProvider : MainAPI() {
                 var currentReferer = data
 
                 if (currentUrl.contains("filez4.php", ignoreCase = true)) {
-                    val ref1 = pickSpoofedReferer()
                     val fzHtml = app.get(
                         currentUrl,
                         headers = mapOf("User-Agent" to userAgent, "Referer" to currentReferer)
@@ -535,25 +542,34 @@ class GashitaProvider : MainAPI() {
                     Log.d(logTag, "[$idx] d15Url: $d15Url")
                     if (d15Url == null) return@forEachIndexed
 
-                    val d15Html = app.get(
+                    val d15Resp = app.get(
                         d15Url,
-                        headers = mapOf("User-Agent" to userAgent, "Referer" to ref1)
-                    ).text
+                        headers = mapOf("User-Agent" to userAgent, "Referer" to currentUrl)
+                    )
+                    val d15Html = d15Resp.text
+                    val sortedRef = d15Resp.headers["referer"]
+                        ?.trim()
+                        ?.takeIf { it.startsWith("http", ignoreCase = true) }
+                        ?.let { if (it.endsWith("/")) it else "$it/" }
+                        ?: pickSpoofedReferer()
+
                     val coempUrl = extractMetaRefreshUrl(d15Html, d15Url)
                         ?: Regex("""https?://[^"' <>&\\]*coempregos[^"' <>&\\]*""")
                             .find(d15Html)?.value?.replace("&amp;", "&")
-                    Log.d(logTag, "[$idx] coempUrl: $coempUrl")
+                    Log.d(logTag, "[$idx] coempUrl: $coempUrl | ref: $sortedRef")
                     if (coempUrl == null) return@forEachIndexed
 
-                    val ref2 = pickSpoofedReferer()
                     val coempHtml = app.get(
                         coempUrl,
-                        headers = mapOf("User-Agent" to userAgent, "Referer" to ref2)
+                        headers = mapOf("User-Agent" to userAgent, "Referer" to sortedRef),
+                        allowRedirects = false
                     ).text
+
+                    val flatCoempHtml = coempHtml.replace(Regex("""[\r\n]+"""), " ")
 
                     // Tenta achar playerricas.php ou algum stream direto no coempregos
                     val playerUrl = Regex("""https?://[^"' <>&\\]+/playerricas\.php\?[^"' <>&\\]+""")
-                        .find(coempHtml.replace("\n", " "))?.value?.replace("&amp;", "&")
+                        .find(flatCoempHtml)?.value?.replace("&amp;", "&")
                     Log.d(logTag, "[$idx] playerUrl: $playerUrl")
 
                     if (playerUrl != null) {
@@ -561,7 +577,7 @@ class GashitaProvider : MainAPI() {
                         currentReferer = coempUrl
                     } else {
                         val directCoempStream = Regex("""https?://[^"' <>&\\"]+(?:\.m3u8|\.mp4|videohls\.php[^"' <>&\\"]*|googlevideo\.com[^"' <>&\\"]*|blogger\.com[^"' <>&\\"]*)""")
-                            .findAll(coempHtml)
+                            .findAll(flatCoempHtml)
                             .map { it.value.replace("\\/", "/").replace("&amp;", "&") }
                             .firstOrNull { !isBlockedOrAdUrl(it) }
 
@@ -599,7 +615,7 @@ class GashitaProvider : MainAPI() {
                             url = "https://ads.animeyabu.net/adblock2.php",
                             headers = mapOf(
                                 "User-Agent" to userAgent,
-                                "Origin" to "https://www.gashita.info",
+                                "Origin" to mainUrl,
                                 "Referer" to currentUrl
                             ),
                             data = mapOf(
@@ -623,17 +639,21 @@ class GashitaProvider : MainAPI() {
                                 ),
                                 headers = mapOf(
                                     "User-Agent" to userAgent,
-                                    "Origin" to "https://www.gashita.info",
+                                    "Origin" to mainUrl,
                                     "Referer" to currentUrl
                                 )
                             ).text
 
                             val sigSuffix = Regex(""""publicidade"\s*:\s*"([^"]+)"""")
-                                .find(step2Text)?.groupValues?.get(1).orEmpty()
+                                .find(step2Text)?.groupValues?.get(1).orEmpty().trim()
 
                             val hasValidSig = sigSuffix.isNotBlank() &&
-                                !sigSuffix.equals("undefined", ignoreCase = true) &&
-                                sigSuffix.contains("X-Amz-Signature", ignoreCase = true)
+                                (sigSuffix.startsWith("?") || sigSuffix.startsWith("&")) &&
+                                !sigSuffix.contains("undefined", ignoreCase = true) &&
+                                (
+                                    sigSuffix.contains("X-Amz-Signature", ignoreCase = true) ||
+                                        sigSuffix.contains("wmsAuthSign", ignoreCase = true)
+                                    )
 
                             Log.d(logTag, "[$idx] hasValidSig: $hasValidSig")
 
