@@ -1,41 +1,50 @@
-import com.lagradost.cloudstream3.gradle.CloudstreamExtension
+version = 1
+
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
+    kotlin("android")
     id("com.android.library")
-    id("org.jetbrains.kotlin.android")
-    id("com.lagradost.cloudstream3.gradle")
 }
 
 android {
     namespace = "com.Gashita"
-    compileSdk = 35
+    compileSdk = 33
 
     defaultConfig {
         minSdk = 21
+        targetSdk = 33
+    }
+
+    buildTypes {
+        getByName("release") {
+            isMinifyEnabled = false
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+        }
     }
 
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
+        sourceCompatibility = JavaVersion.VERSION_1_8
+        targetCompatibility = JavaVersion.VERSION_1_8
     }
 }
 
+cloudstream {
+    description = "Provider para Gashita com extração direta via R2"
+    language = "pt-br"
+    authors = listOf("user")
+    status = 1
+    tvTypes = listOf("Anime", "AnimeMovie", "OVA")
+    iconUrl = "https://www.gashita.info/favicon.ico"
+}
+
 kotlin {
-    jvmToolchain(17)
     compilerOptions {
-        jvmTarget.set(JvmTarget.JVM_17)
+        jvmTarget.set(JvmTarget.JVM_1_8)
     }
 }
 
 dependencies {
     implementation("org.jsoup:jsoup:1.18.3")
     implementation("com.fasterxml.jackson.module:jackson-module-kotlin:2.13.1")
-}
-
-configure<CloudstreamExtension> {
-    description = "Provider para Gashita com extração direta via R2"
-    language = "pt-br"
-    status = 1
-    tvTypes = listOf("Anime", "AnimeMovie", "OVA")
 }
