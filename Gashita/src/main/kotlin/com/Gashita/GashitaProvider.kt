@@ -1,6 +1,3 @@
-Bom dia
-
-
 package com.Gashita
 
 import com.lagradost.cloudstream3.*
