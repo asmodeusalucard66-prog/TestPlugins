@@ -146,6 +146,28 @@
         "name": "ExampleProvider"
     },
     {
+        "iconUrl": "https://www.gashita.info/favicon.ico",
+        "fileHash": "sha256-398775bd703557e84befb70ab5a1b3eda738c9768c00a2adc1f07b1666dbf1fa",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/asmodeusalucard66-prog/TestPlugins",
+        "fileSize": 26192,
+        "status": 1,
+        "language": "pt-br",
+        "authors": [
+            "user"
+        ],
+        "tvTypes": [
+            "Anime",
+            "AnimeMovie",
+            "OVA"
+        ],
+        "version": 1,
+        "internalName": "Gashita",
+        "description": "Provider para Gashita com extra\u00e7\u00e3o direta via R2",
+        "url": "https://raw.githubusercontent.com/asmodeusalucard66-prog/TestPlugins/builds/Gashita.cs3",
+        "name": "Gashita"
+    },
+    {
         "iconUrl": "https://goyabu.io/wp-content/uploads/2025/12/cropped-goyabu-favicon-192x192.png",
         "fileHash": "sha256-a021a2fd3d827964cc1d49f85363fef147105827f57c29c662a70c0bca4b2601",
         "apiVersion": 1,
