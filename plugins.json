@@ -147,10 +147,10 @@
     },
     {
         "iconUrl": "https://www.gashita.info/favicon.ico",
-        "fileHash": "sha256-aa2111202ff206d54bdef23b95b0b2acbe9791c98130ef3e3d847337a3320e2b",
+        "fileHash": "sha256-5220689269659cacbca472f2045c1d46547b09e7f5c978c6270b030d45d9e5d8",
         "apiVersion": 1,
         "repositoryUrl": "https://github.com/asmodeusalucard66-prog/TestPlugins",
-        "fileSize": 53874,
+        "fileSize": 54295,
         "status": 1,
         "language": "pt-br",
         "authors": [
