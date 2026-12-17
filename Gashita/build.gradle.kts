@@ -1,6 +1,6 @@
-version = 1
-
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
+version = 1
 
 plugins {
     kotlin("android")
