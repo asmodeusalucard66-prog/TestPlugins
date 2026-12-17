@@ -1,5 +1,6 @@
 package com.Gashita
 
+import android.util.Log
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
 import java.net.URLDecoder
@@ -19,6 +20,8 @@ class GashitaProvider : MainAPI() {
         TvType.OVA
     )
 
+    private val logTag = "GashitaDebug"
+
     private val userAgent =
         "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Mobile Safari/537.36"
 
@@ -37,6 +40,22 @@ class GashitaProvider : MainAPI() {
         "https://br.search.yahoo.com/",
         "https://t.co/"
     )
+
+    private val blockedDomains = listOf(
+        "taboola.com",
+        "waust.at",
+        "histats.com",
+        "doubleclick.net",
+        "googlesyndication.com",
+        "adservice.google",
+        "popads.net",
+        "exoclick.com",
+        "juicyads.com",
+        "pixverse_mp4_media"
+    )
+
+    private fun isBlockedOrAdUrl(url: String): Boolean =
+        blockedDomains.any { url.contains(it, ignoreCase = true) }
 
     private fun pickSpoofedReferer(): String =
         spoofedReferrers[Random.nextInt(spoofedReferrers.size)]
@@ -372,16 +391,64 @@ class GashitaProvider : MainAPI() {
         }
     }
 
+    private data class PlayerCandidate(
+        val tabId: String,
+        val label: String,
+        val quality: Int,
+        val routeUrl: String
+    )
+
+    private fun inferQualityFromText(text: String, fallback: Int = Qualities.Unknown.value): Int = when {
+        text.contains("fullhd", ignoreCase = true) ||
+            text.contains("1080", ignoreCase = true) ||
+            text.contains("/zful/", ignoreCase = true) -> Qualities.P1080.value
+        text.contains("hd", ignoreCase = true) ||
+            text.contains("720", ignoreCase = true) ||
+            text.contains("/z333/", ignoreCase = true) -> Qualities.P720.value
+        text.contains("sd", ignoreCase = true) ||
+            text.contains("480", ignoreCase = true) ||
+            text.contains("iphonec", ignoreCase = true) ||
+            text.contains("/ziphonec/", ignoreCase = true) -> Qualities.P480.value
+        else -> fallback
+    }
+
+    private suspend fun emitStreamLink(
+        callback: (ExtractorLink) -> Unit,
+        displayName: String,
+        streamUrl: String,
+        refererUrl: String,
+        qualityVal: Int
+    ) {
+        val isHls = streamUrl.contains(".m3u8", ignoreCase = true)
+        val link = newExtractorLink(
+            source = name,
+            name = displayName,
+            url = streamUrl,
+            referer = refererUrl,
+            quality = qualityVal,
+            isM3u8 = isHls
+        ) {
+            this.headers = mapOf(
+                "User-Agent" to userAgent,
+                "Referer" to refererUrl
+            )
+        }
+        callback.invoke(link)
+    }
+
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
+        Log.d(logTag, "loadLinks iniciado para: $data")
         val epHtml = app.get(data, headers = defaultHeaders).text
-        var foundAny = false
-
         val epDoc = Jsoup.parse(epHtml, data)
+        var foundAny = false
+        val emittedUrls = mutableSetOf<String>()
+
+        // 1. Mapeia abas SD / HD / FULLHD (ex: aba-tg="p1" -> "Player SD")
         val tabLabels = buildMap<String, String> {
             epDoc.select("[aba-tg]").forEach { el ->
                 val key = el.attr("aba-tg").trim()
@@ -395,75 +462,145 @@ class GashitaProvider : MainAPI() {
             }
         }
 
-        val filez4Links = Regex("""https?://[^"' <>&\\]*fatshark[^"' <>&\\]*/filez4\.php\?t=[^"' <>&\\]+""")
+        // 2. Coleta candidatos das abas/containers (#p1, #p2, #p3...) e de qualquer filez4.php solto
+        val candidates = mutableListOf<PlayerCandidate>()
+        val seenRouteUrls = mutableSetOf<String>()
+
+        epDoc.select(".video_container[id], [id^=p].video_container").forEachIndexed { idx, container ->
+            val tabId = container.id().trim().ifBlank { "p${idx + 1}" }
+            val tabLabel = tabLabels[tabId]?.takeIf { it.isNotBlank() } ?: "Player ${idx + 1}"
+            val quality = inferQualityFromText(tabLabel)
+
+            container.select("a[href], iframe[src], video source[src], video[src]").forEach { el ->
+                val rawAttr = when (el.tagName()) {
+                    "a" -> el.attr("href")
+                    "iframe" -> el.attr("src")
+                    else -> el.attr("src")
+                }.trim().replace("&amp;", "&")
+                val fixed = fixUrlNull(rawAttr) ?: return@forEach
+                if (isBlockedOrAdUrl(fixed)) return@forEach
+                if (seenRouteUrls.add(fixed)) {
+                    candidates.add(PlayerCandidate(tabId, tabLabel, quality, fixed))
+                }
+            }
+        }
+
+        Regex("""https?://[^"' <>&\\]*fatshark[^"' <>&\\]*/filez4\.php\?t=[^"' <>&\\]+""")
             .findAll(epHtml)
             .map { it.value.replace("&amp;", "&") }
             .distinct()
-            .toList()
+            .forEachIndexed { idx, fzUrl ->
+                if (seenRouteUrls.add(fzUrl)) {
+                    val tabId = "p${idx + 1}"
+                    val tabLabel = tabLabels[tabId]?.takeIf { it.isNotBlank() } ?: "Opção ${idx + 1}"
+                    candidates.add(
+                        PlayerCandidate(
+                            tabId = tabId,
+                            label = tabLabel,
+                            quality = inferQualityFromText(tabLabel),
+                            routeUrl = fzUrl
+                        )
+                    )
+                }
+            }
+
+        Log.d(logTag, "Candidatos encontrados (${candidates.size}): ${candidates.map { "${it.label}=${it.routeUrl}" }}")
 
         val tfaJs = runCatching {
             app.get(
                 url = "https://cdn.taboola.com/libtrc/unpkg/tfa.js",
                 headers = mapOf("User-Agent" to userAgent, "Referer" to "$mainUrl/")
             ).text
+        }.onFailure { err ->
+            Log.e(logTag, "Falha ao baixar tfa.js: ${err.message}")
         }.getOrDefault("")
 
-        filez4Links.forEachIndexed { idx, fzUrl ->
+        // 3. Resolve cada candidato (cadeia filez4 -> data15 -> coempregos -> playerricas -> adblock2 R2, ou link direto)
+        candidates.forEachIndexed { idx, cand ->
             try {
-                val refFromEp = pickSpoofedReferer()
-                val fzHtml = app.get(
-                    fzUrl,
-                    headers = mapOf("User-Agent" to userAgent, "Referer" to data)
-                ).text
-                val d15Url = extractMetaRefreshUrl(fzHtml, fzUrl)
-                    ?: Regex("""https?://[^"' <>&\\]+/data15\.php\?[^"' <>&\\]+""")
-                        .find(fzHtml)?.value?.replace("&amp;", "&")
-                    ?: return@forEachIndexed
+                Log.d(logTag, "[$idx] Resolvendo (${cand.label}): ${cand.routeUrl}")
 
-                val d15Html = app.get(
-                    d15Url,
-                    headers = mapOf("User-Agent" to userAgent, "Referer" to refFromEp)
-                ).text
-                val coempUrl = extractMetaRefreshUrl(d15Html, d15Url)
-                    ?: Regex("""https?://[^"' <>&\\]*coempregos[^"' <>&\\]*""")
-                        .find(d15Html)?.value?.replace("&amp;", "&")
-                    ?: return@forEachIndexed
+                var currentUrl = cand.routeUrl
+                var currentReferer = data
 
-                val refToCoemp = pickSpoofedReferer()
-                val coempHtml = app.get(
-                    coempUrl,
-                    headers = mapOf("User-Agent" to userAgent, "Referer" to refToCoemp)
-                ).text
-                val playerUrl = Regex("""https?://[^"' <>&\\]+/playerricas\.php\?[^"' <>&\\]+""")
-                    .find(coempHtml.replace("\n", " "))?.value?.replace("&amp;", "&")
-                    ?: return@forEachIndexed
+                if (currentUrl.contains("filez4.php", ignoreCase = true)) {
+                    val ref1 = pickSpoofedReferer()
+                    val fzHtml = app.get(
+                        currentUrl,
+                        headers = mapOf("User-Agent" to userAgent, "Referer" to currentReferer)
+                    ).text
+                    val d15Url = extractMetaRefreshUrl(fzHtml, currentUrl)
+                        ?: Regex("""https?://[^"' <>&\\]+/data15\.php\?[^"' <>&\\]+""")
+                            .find(fzHtml)?.value?.replace("&amp;", "&")
+                    Log.d(logTag, "[$idx] d15Url: $d15Url")
+                    if (d15Url == null) return@forEachIndexed
 
-                val playerHtml = app.get(
-                    playerUrl,
-                    headers = mapOf("User-Agent" to userAgent, "Referer" to coempUrl)
-                ).text
+                    val d15Html = app.get(
+                        d15Url,
+                        headers = mapOf("User-Agent" to userAgent, "Referer" to ref1)
+                    ).text
+                    val coempUrl = extractMetaRefreshUrl(d15Html, d15Url)
+                        ?: Regex("""https?://[^"' <>&\\]*coempregos[^"' <>&\\]*""")
+                            .find(d15Html)?.value?.replace("&amp;", "&")
+                    Log.d(logTag, "[$idx] coempUrl: $coempUrl")
+                    if (coempUrl == null) return@forEachIndexed
 
-                val queryUrl = Regex("""[?&]url=([^&"'\s<>]+)""")
-                    .find(playerUrl)?.groupValues?.get(1)
-                    ?.let { URLDecoder.decode(it, "UTF-8") }
+                    val ref2 = pickSpoofedReferer()
+                    val coempHtml = app.get(
+                        coempUrl,
+                        headers = mapOf("User-Agent" to userAgent, "Referer" to ref2)
+                    ).text
 
-                val jsVid = Regex("""var\s+vid\s*=\s*["']([^"']+)["']""")
-                    .find(playerHtml)?.groupValues?.get(1)
-                    ?.takeIf { it.isNotBlank() }
+                    // Tenta achar playerricas.php ou algum stream direto no coempregos
+                    val playerUrl = Regex("""https?://[^"' <>&\\]+/playerricas\.php\?[^"' <>&\\]+""")
+                        .find(coempHtml.replace("\n", " "))?.value?.replace("&amp;", "&")
+                    Log.d(logTag, "[$idx] playerUrl: $playerUrl")
 
-                val vidUrl = jsVid ?: queryUrl ?: return@forEachIndexed
-                if (vidUrl.contains("pixverse_mp4_media", ignoreCase = true)) return@forEachIndexed
+                    if (playerUrl != null) {
+                        currentUrl = playerUrl
+                        currentReferer = coempUrl
+                    } else {
+                        val directCoempStream = Regex("""https?://[^"' <>&\\"]+(?:\.m3u8|\.mp4|videohls\.php[^"' <>&\\"]*|googlevideo\.com[^"' <>&\\"]*|blogger\.com[^"' <>&\\"]*)""")
+                            .findAll(coempHtml)
+                            .map { it.value.replace("\\/", "/").replace("&amp;", "&") }
+                            .firstOrNull { !isBlockedOrAdUrl(it) }
 
-                val isR2Url = vidUrl.contains(".r2.cloudflarestorage.com", ignoreCase = true)
+                        if (directCoempStream != null && emittedUrls.add(directCoempStream)) {
+                            val q = inferQualityFromText("${cand.label} $directCoempStream", cand.quality)
+                            emitStreamLink(callback, "$name (${cand.label})", directCoempStream, coempUrl, q)
+                            foundAny = true
+                        }
+                        return@forEachIndexed
+                    }
+                }
 
-                val finalStreamUrl: String? = if (tfaJs.isNotBlank() && !vidUrl.contains(".m3u8", ignoreCase = true)) {
-                    val step1Text = runCatching {
-                        app.post(
+                if (currentUrl.contains("playerricas.php", ignoreCase = true)) {
+                    val playerHtml = app.get(
+                        currentUrl,
+                        headers = mapOf("User-Agent" to userAgent, "Referer" to currentReferer)
+                    ).text
+
+                    val queryUrl = Regex("""[?&]url=([^&"'\s<>]+)""")
+                        .find(currentUrl)?.groupValues?.get(1)
+                        ?.let { URLDecoder.decode(it, "UTF-8") }
+
+                    val jsVid = Regex("""var\s+vid\s*=\s*["']([^"']+)["']""")
+                        .find(playerHtml)?.groupValues?.get(1)
+                        ?.takeIf { it.isNotBlank() }
+
+                    val vidUrl = jsVid ?: queryUrl
+                    Log.d(logTag, "[$idx] vidUrl: $vidUrl")
+                    if (vidUrl.isNullOrBlank() || isBlockedOrAdUrl(vidUrl)) return@forEachIndexed
+
+                    val isR2Url = vidUrl.contains(".r2.cloudflarestorage.com", ignoreCase = true)
+
+                    val playableUrl: String? = if (tfaJs.isNotBlank() && !vidUrl.contains(".m3u8", ignoreCase = true)) {
+                        val step1Text = app.post(
                             url = "https://ads.animeyabu.net/adblock2.php",
                             headers = mapOf(
                                 "User-Agent" to userAgent,
                                 "Origin" to "https://www.gashita.info",
-                                "Referer" to playerUrl
+                                "Referer" to currentUrl
                             ),
                             data = mapOf(
                                 "category" to "client",
@@ -472,14 +609,13 @@ class GashitaProvider : MainAPI() {
                                 "url" to vidUrl
                             )
                         ).text
-                    }.getOrDefault("")
 
-                    val token1 = Regex(""""publicidade"\s*:\s*"([^"]+)"""")
-                        .find(step1Text)?.groupValues?.get(1)
+                        val token1 = Regex(""""publicidade"\s*:\s*"([^"]+)"""")
+                            .find(step1Text)?.groupValues?.get(1)
+                        Log.d(logTag, "[$idx] token1 obtido: ${!token1.isNullOrBlank()}")
 
-                    if (!token1.isNullOrBlank()) {
-                        val step2Text = runCatching {
-                            app.get(
+                        if (!token1.isNullOrBlank()) {
+                            val step2Text = app.get(
                                 url = "https://ads.animeyabu.net/adblock2.php",
                                 params = mapOf(
                                     "token" to token1,
@@ -488,110 +624,108 @@ class GashitaProvider : MainAPI() {
                                 headers = mapOf(
                                     "User-Agent" to userAgent,
                                     "Origin" to "https://www.gashita.info",
-                                    "Referer" to playerUrl
+                                    "Referer" to currentUrl
                                 )
                             ).text
-                        }.getOrDefault("")
 
-                        val sigSuffix = Regex(""""publicidade"\s*:\s*"([^"]+)"""")
-                            .find(step2Text)?.groupValues?.get(1).orEmpty()
+                            val sigSuffix = Regex(""""publicidade"\s*:\s*"([^"]+)"""")
+                                .find(step2Text)?.groupValues?.get(1).orEmpty()
 
-                        val hasValidSig = sigSuffix.isNotBlank() &&
-                            !sigSuffix.equals("undefined", ignoreCase = true) &&
-                            sigSuffix.contains("X-Amz-Signature", ignoreCase = true)
+                            val hasValidSig = sigSuffix.isNotBlank() &&
+                                !sigSuffix.equals("undefined", ignoreCase = true) &&
+                                sigSuffix.contains("X-Amz-Signature", ignoreCase = true)
 
-                        when {
-                            hasValidSig -> appendQuerySuffix(vidUrl, sigSuffix)
-                            isR2Url -> null
-                            else -> vidUrl
+                            Log.d(logTag, "[$idx] hasValidSig: $hasValidSig")
+
+                            when {
+                                hasValidSig -> appendQuerySuffix(vidUrl, sigSuffix)
+                                isR2Url -> null
+                                else -> vidUrl
+                            }
+                        } else {
+                            if (isR2Url) null else vidUrl
                         }
                     } else {
                         if (isR2Url) null else vidUrl
                     }
-                } else {
-                    if (isR2Url) null else vidUrl
-                }
 
-                val playableUrl = finalStreamUrl ?: return@forEachIndexed
-                val tabKey = "p${idx + 1}"
-                val tabLabel = tabLabels[tabKey]
-
-                val (defaultLabel, quality) = when {
-                    vidUrl.contains("/zful/", ignoreCase = true) || vidUrl.contains("1080") ->
-                        "FullHD" to Qualities.P1080.value
-                    vidUrl.contains("/z333/", ignoreCase = true) || vidUrl.contains("720") ->
-                        "HD" to Qualities.P720.value
-                    vidUrl.contains("/ziphonec/", ignoreCase = true) || vidUrl.contains("480") || vidUrl.contains("sd", ignoreCase = true) ->
-                        "SD" to Qualities.P480.value
-                    else -> "Player ${idx + 1}" to Qualities.Unknown.value
-                }
-
-                val label = tabLabel?.takeIf { it.isNotBlank() } ?: defaultLabel
-
-                callback.invoke(
-                    newExtractorLink(
-                        source = name,
-                        name = "$name ($label)",
-                        url = playableUrl,
-                        type = if (playableUrl.contains(".m3u8", ignoreCase = true)) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
-                    ) {
-                        this.referer = playerUrl
-                        this.headers = mapOf(
-                            "User-Agent" to userAgent,
-                            "Referer" to playerUrl
+                    if (!playableUrl.isNullOrBlank() && emittedUrls.add(playableUrl)) {
+                        val q = inferQualityFromText("${cand.label} $vidUrl", cand.quality)
+                        Log.d(logTag, "[$idx] Emitindo (${cand.label}): $playableUrl")
+                        emitStreamLink(
+                            callback = callback,
+                            displayName = "$name (${cand.label})",
+                            streamUrl = playableUrl,
+                            refererUrl = currentUrl,
+                            qualityVal = q
                         )
-                        this.quality = quality
+                        foundAny = true
                     }
-                )
-                foundAny = true
-            } catch (_: Exception) {
-            }
-        }
-
-        if (!foundAny) {
-            val fallbackUrls = buildList {
-                epDoc.select("video source[src], video[src]").forEach { el ->
-                    fixUrlNull(el.attr("src").trim())?.let { add(it) }
-                }
-                epDoc.select("meta[itemprop='contentURL'][content]").forEach { el ->
-                    fixUrlNull(el.attr("content").trim())?.let { add(it) }
-                }
-            }.filterNot { it.contains("pixverse_mp4_media", ignoreCase = true) }
-                .distinct()
-
-            fallbackUrls.forEachIndexed { idx, videoUrl ->
-                val quality = when {
-                    videoUrl.contains("1080") || videoUrl.contains("fullhd", ignoreCase = true) || videoUrl.contains("/zful/") -> Qualities.P1080.value
-                    videoUrl.contains("720") || videoUrl.contains("hd", ignoreCase = true) || videoUrl.contains("/z333/") -> Qualities.P720.value
-                    videoUrl.contains("sd", ignoreCase = true) || videoUrl.contains("iphonec", ignoreCase = true) || videoUrl.contains("/ziphonec/") -> Qualities.P480.value
-                    else -> Qualities.Unknown.value
-                }
-                callback.invoke(
-                    newExtractorLink(
-                        source = name,
-                        name = "$name (Direto ${idx + 1})",
-                        url = videoUrl,
-                        type = if (videoUrl.contains(".m3u8", ignoreCase = true)) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+                } else {
+                    // Link direto de vídeo ou iframe embutido na aba
+                    if (currentUrl.contains(".m3u8", ignoreCase = true) ||
+                        currentUrl.contains(".mp4", ignoreCase = true) ||
+                        currentUrl.contains("googlevideo.com", ignoreCase = true) ||
+                        currentUrl.contains("blogger.com", ignoreCase = true)
                     ) {
-                        this.referer = data
-                        this.headers = mapOf("User-Agent" to userAgent, "Referer" to data)
-                        this.quality = quality
-                    }
-                )
-                foundAny = true
-            }
-
-            epDoc.select("iframe[src]")
-                .mapNotNull { fixUrlNull(it.attr("src").trim()) }
-                .filterNot { it.contains("ads", ignoreCase = true) || it.contains("waust", ignoreCase = true) }
-                .distinct()
-                .forEach { iframeUrl ->
-                    if (loadExtractor(iframeUrl, data, subtitleCallback, callback)) {
+                        if (emittedUrls.add(currentUrl)) {
+                            val q = inferQualityFromText("${cand.label} $currentUrl", cand.quality)
+                            emitStreamLink(callback, "$name (${cand.label})", currentUrl, data, q)
+                            foundAny = true
+                        }
+                    } else if (loadExtractor(currentUrl, data, subtitleCallback, callback)) {
                         foundAny = true
                     }
                 }
+            } catch (e: Exception) {
+                Log.e(logTag, "[$idx] Erro ao resolver ${cand.label}: ${e.stackTraceToString()}")
+            }
         }
 
+        // 4. Varredura extra na página do episódio por fontes diretas (Blogger, Google/videoplayback, MP4/M3U8, iframes)
+        val extraStreams = buildList {
+            epDoc.select("video source[src], video[src], source[src]").forEach { el ->
+                fixUrlNull(el.attr("src").trim())?.let { add(it) }
+            }
+            epDoc.select("meta[itemprop='contentURL'][content]").forEach { el ->
+                fixUrlNull(el.attr("content").trim())?.let { add(it) }
+            }
+            Regex("""https?://[^"' <>&\\"]+(?:\.m3u8|\.mp4|googlevideo\.com/videoplayback[^"' <>&\\"]*|blogger\.com/video\.g[^"' <>&\\"]*)""")
+                .findAll(epHtml)
+                .forEach { m ->
+                    val cleaned = m.value.replace("\\/", "/").replace("&amp;", "&")
+                    fixUrlNull(cleaned)?.let { add(it) }
+                }
+        }.filterNot { isBlockedOrAdUrl(it) || it.contains(".r2.cloudflarestorage.com", ignoreCase = true) }
+            .distinct()
+
+        extraStreams.forEachIndexed { idx, streamUrl ->
+            if (emittedUrls.add(streamUrl)) {
+                val q = inferQualityFromText(streamUrl)
+                Log.d(logTag, "[Extra #$idx] Emitindo fonte direta: $streamUrl")
+                emitStreamLink(
+                    callback = callback,
+                    displayName = "$name (Fonte ${idx + 1})",
+                    streamUrl = streamUrl,
+                    refererUrl = data,
+                    qualityVal = q
+                )
+                foundAny = true
+            }
+        }
+
+        epDoc.select("iframe[src]")
+            .mapNotNull { fixUrlNull(it.attr("src").trim()) }
+            .filterNot { isBlockedOrAdUrl(it) }
+            .distinct()
+            .forEach { iframeUrl ->
+                Log.d(logTag, "[Iframe] Tentando loadExtractor: $iframeUrl")
+                if (loadExtractor(iframeUrl, data, subtitleCallback, callback)) {
+                    foundAny = true
+                }
+            }
+
+        Log.d(logTag, "loadLinks finalizado para $data | foundAny=$foundAny")
         return foundAny
     }
 }
