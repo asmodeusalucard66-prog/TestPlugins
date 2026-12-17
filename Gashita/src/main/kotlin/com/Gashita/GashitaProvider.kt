@@ -25,6 +25,15 @@ class GashitaProvider : MainAPI() {
         "Referer" to "$mainUrl/"
     )
 
+    private fun fixMojibake(input: String): String {
+        if (!input.contains("Ã")) return input
+        return runCatching {
+            val bytes = input.toByteArray(Charsets.ISO_8859_1)
+            val decoded = String(bytes, Charsets.UTF_8)
+            if (decoded.contains("")) input else decoded
+        }.getOrDefault(input)
+    }
+
     override val mainPage = mainPageOf(
         "$mainUrl/anime" to "Animes",
         "$mainUrl/animes-dublado" to "Dublados",
@@ -61,7 +70,7 @@ class GashitaProvider : MainAPI() {
             ?: imgEl?.attr("alt")?.takeIf { it.isNotBlank() }
             ?: imgEl?.attr("title")?.takeIf { it.isNotBlank() }
             ?: linkEl.text()
-        val title: String = rawTitle?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        val title: String = rawTitle?.let(::fixMojibake)?.trim()?.takeIf { it.isNotBlank() } ?: return null
 
         val posterUrl: String? = fixUrlNull(
             imgEl?.let { img ->
@@ -85,7 +94,7 @@ class GashitaProvider : MainAPI() {
         val rawTitle: String? = this.attr("title").ifBlank {
             this.selectFirst("h2, h3, .title, .animeTitle, span")?.text()
         }
-        val title: String = rawTitle?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        val title: String = rawTitle?.let(::fixMojibake)?.trim()?.takeIf { it.isNotBlank() } ?: return null
 
         val posterUrl: String? = fixUrlNull(
             this.selectFirst("img")?.let { img ->
@@ -122,10 +131,10 @@ class GashitaProvider : MainAPI() {
         val legacyItems: List<SearchResponse> = doc.select(".epi_loop_item").mapNotNull { card ->
             val linkEl: Element = card.selectFirst("a[href]") ?: return@mapNotNull null
             val href: String = fixUrlNull(linkEl.attr("href")) ?: return@mapNotNull null
-            val epSub: String = card.selectFirst(".epi_loop_nome_sub")?.text()?.trim().orEmpty()
+            val epSub: String = card.selectFirst(".epi_loop_nome_sub")?.text()?.let(::fixMojibake)?.trim().orEmpty()
             val rawBaseTitle: String? = card.selectFirst(".epi_loop_nome")?.text()?.trim()
                 ?.ifBlank { linkEl.attr("title") }
-            val baseTitle: String = rawBaseTitle?.trim()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val baseTitle: String = rawBaseTitle?.let(::fixMojibake)?.trim()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
 
             val fullTitle: String = if (epSub.isNotBlank() && !baseTitle.contains(epSub, ignoreCase = true)) {
                 "$baseTitle - $epSub"
@@ -159,11 +168,11 @@ class GashitaProvider : MainAPI() {
         val startUrl: String = fixUrl(url)
         val firstDoc = app.get(startUrl, headers = defaultHeaders).document
 
-        // Se a URL já for uma página de episódio (/video/...), resolve direto como item único
         if (startUrl.contains("/video/")) {
             val rawEpTitle: String? = firstDoc.selectFirst("h1, meta[property=og:title]")
                 ?.let { if (it.tagName() == "meta") it.attr("content") else it.text() }
             val epTitle: String = rawEpTitle
+                ?.let(::fixMojibake)
                 ?.removeSuffix(" - Gashita")
                 ?.trim()
                 ?.takeIf { it.isNotBlank() } ?: "Episódio"
@@ -180,11 +189,12 @@ class GashitaProvider : MainAPI() {
             }
         }
 
-        val rawTitle: String = firstDoc.selectFirst(".anime_container_titulo")?.text()?.trim()
-            ?: firstDoc.selectFirst("h1")?.text()?.trim()
-            ?: firstDoc.selectFirst("meta[property=og:title]")?.attr("content")
-                ?.removeSuffix(" - Gashita")?.trim()
-            ?: return null
+        val rawTitle: String = (
+            firstDoc.selectFirst(".anime_container_titulo")?.text()?.trim()
+                ?: firstDoc.selectFirst("h1")?.text()?.trim()
+                ?: firstDoc.selectFirst("meta[property=og:title]")?.attr("content")
+                    ?.removeSuffix(" - Gashita")?.trim()
+            )?.let(::fixMojibake) ?: return null
 
         val isDubbed: Boolean = rawTitle.contains("dublado", ignoreCase = true) ||
             startUrl.contains("/animes-dublado/", ignoreCase = true)
@@ -202,20 +212,20 @@ class GashitaProvider : MainAPI() {
         val rawSynopsisHtml: String? = firstDoc.selectFirst(".sinopse_container_content")?.html()
             ?: firstDoc.selectFirst("meta[property=og:description]")?.attr("content")
         val description: String? = rawSynopsisHtml
-            ?.let { Jsoup.parse(it).text().trim() }
+            ?.let { Jsoup.parse(it).text().let(::fixMojibake).trim() }
             ?.takeIf { it.isNotBlank() }
 
         val infoBlocks = firstDoc.select(".anime_infos .anime_info")
         val genres: List<String> = firstDoc.select(".anime_infos .anime_info a[href*='/genero/']")
-            .mapNotNull { it.text().trim().takeIf { t -> t.isNotBlank() } }
+            .mapNotNull { it.text().let(::fixMojibake).trim().takeIf { t -> t.isNotBlank() } }
             .distinct()
 
         val seasonText: String? = firstDoc.selectFirst(".anime_infos .anime_info a[href*='/temporada/']")
-            ?.text()?.trim()?.takeIf { it.isNotBlank() }
+            ?.text()?.let(::fixMojibake)?.trim()?.takeIf { it.isNotBlank() }
 
         val statusText: String = infoBlocks
             .firstOrNull { it.text().contains("Status:", ignoreCase = true) }
-            ?.text()?.substringAfter(":")?.trim().orEmpty()
+            ?.text()?.substringAfter(":")?.let(::fixMojibake)?.trim().orEmpty()
 
         val showStatus: ShowStatus? = when {
             statusText.contains("Completo", ignoreCase = true) -> ShowStatus.Completed
@@ -250,11 +260,13 @@ class GashitaProvider : MainAPI() {
 
                 val epCode: String? = card.selectFirst(".animepag_episodios_item_views")?.text()?.trim()
                     ?.takeIf { it.isNotBlank() }
-                val epNameRaw: String = card.selectFirst(".animepag_episodios_item_nome")?.text()?.trim()
-                    ?.ifBlank { linkEl.attr("title") }
-                    ?.ifBlank { linkEl.text() }
-                    ?.trim()
-                    .orEmpty()
+                val epNameRaw: String = (
+                    card.selectFirst(".animepag_episodios_item_nome")?.text()?.trim()
+                        ?.ifBlank { linkEl.attr("title") }
+                        ?.ifBlank { linkEl.text() }
+                        ?.trim()
+                        .orEmpty()
+                    ).let(::fixMojibake)
 
                 val epNum: Int = Regex("""\d+""").find(epCode ?: "")?.value?.toIntOrNull()
                     ?: Regex("""(?:ep(?:is[oó]dio)?\s*)?(\d+)""", RegexOption.IGNORE_CASE)
@@ -277,7 +289,7 @@ class GashitaProvider : MainAPI() {
                 .distinctBy { it.attr("abs:href") }
                 .mapIndexedNotNull { index, el ->
                     val epUrl: String = fixUrlNull(el.attr("href")) ?: return@mapIndexedNotNull null
-                    val rawText: String = el.attr("title").ifBlank { el.text() }.trim()
+                    val rawText: String = el.attr("title").ifBlank { el.text() }.let(::fixMojibake).trim()
                     val epNum: Int = Regex("""(?:ep(?:is[oó]dio)?\s*)?(\d+)""", RegexOption.IGNORE_CASE)
                         .find(rawText)?.groupValues?.get(1)?.toIntOrNull()
                         ?: (index + 1)
@@ -311,204 +323,174 @@ class GashitaProvider : MainAPI() {
         }
     }
 
-        override suspend fun loadLinks(
+    override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val response = app.get(data, headers = defaultHeaders)
-        val epHtml = response.text
-        val doc = response.document
-
-        val directSources = mutableListOf<Pair<String, Int>>()
-
-        doc.select("video source[src], video[src]")
-            .mapNotNull { el ->
-                val rawSrc = el.attr("src").trim()
-                if (rawSrc.isBlank()) null else fixUrl(rawSrc)
-            }
-            .distinct()
-            .forEach { src ->
-                val quality = when {
-                    src.contains("1080") || src.contains("fullhd", ignoreCase = true) || src.contains("/zful/") -> Qualities.P1080.value
-                    src.contains("720") || src.contains("hd", ignoreCase = true) || src.contains("/z333/") -> Qualities.P720.value
-                    src.contains("sd", ignoreCase = true) || src.contains("iphonec", ignoreCase = true) || src.contains("/ziphonec/") -> Qualities.P480.value
-                    else -> Qualities.Unknown.value
-                }
-                directSources.add(src to quality)
-            }
-
-        doc.select("meta[itemprop='contentURL'][content]")
-            .mapNotNull { el ->
-                val rawUrl = el.attr("content").trim()
-                if (rawUrl.isBlank()) null else fixUrl(rawUrl)
-            }
-            .distinct()
-            .forEach { contentUrl ->
-                if (directSources.none { it.first == contentUrl }) {
-                    val quality = when {
-                        contentUrl.contains("1080") || contentUrl.contains("fullhd", ignoreCase = true) -> Qualities.P1080.value
-                        contentUrl.contains("720") || contentUrl.contains("hd", ignoreCase = true) -> Qualities.P720.value
-                        contentUrl.contains("sd", ignoreCase = true) || contentUrl.contains("iphonec", ignoreCase = true) -> Qualities.P480.value
-                        else -> Qualities.Unknown.value
-                    }
-                    directSources.add(contentUrl to quality)
-                }
-            }
-
+        val epHtml = app.get(data, headers = defaultHeaders).text
         var foundAny = false
-
-        directSources.distinctBy { it.first }.forEachIndexed { idx, (videoUrl, quality) ->
-            val qualityLabel = when (quality) {
-                Qualities.P1080.value -> "FullHD"
-                Qualities.P720.value -> "HD"
-                Qualities.P480.value -> "SD"
-                else -> "Player ${idx + 1}"
-            }
-
-            callback.invoke(
-                newExtractorLink(
-                    source = name,
-                    name = "$name ($qualityLabel)",
-                    url = videoUrl,
-                    type = if (videoUrl.contains(".m3u8", ignoreCase = true)) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
-                ) {
-                    this.referer = "$mainUrl/"
-                    this.headers = mapOf("User-Agent" to userAgent)
-                    this.quality = quality
-                }
-            )
-            foundAny = true
-        }
-
-        val iframes = doc.select("iframe[src]")
-            .mapNotNull { el ->
-                val src = el.attr("src").trim()
-                if (src.isBlank()) null else fixUrl(src)
-            }
-            .filterNot { it.contains("ads", ignoreCase = true) || it.contains("waust", ignoreCase = true) }
-            .distinct()
-
-        for (iframeUrl in iframes) {
-            val loaded = loadExtractor(iframeUrl, data, subtitleCallback, callback)
-            if (loaded) foundAny = true
-        }
-
-        if (foundAny) return true
 
         val tabLabels = Regex("""aba-tg=["']([^"']+)["'][^>]*>([^<]+)<""")
             .findAll(epHtml)
             .associate { it.groupValues[1].trim() to it.groupValues[2].trim() }
 
-        val filez4Links = Regex("""https?://fatshark\.xyz/filez4\.php\?t=[^"' <>]+""")
+        val filez4Links = Regex("""https?://fatshark\.xyz/filez4\.php\?t=[^"' <>&\\]+""")
             .findAll(epHtml)
             .map { it.value }
             .distinct()
             .toList()
 
-        if (filez4Links.isEmpty()) return false
-
-        val tfaJs = app.get(
-            url = "https://cdn.taboola.com/libtrc/unpkg/tfa.js",
-            headers = mapOf("User-Agent" to userAgent, "Referer" to "$mainUrl/")
-        ).text
-
-        filez4Links.forEachIndexed { idx, fzUrl ->
-            try {
-                val fzHtml = app.get(
-                    fzUrl,
-                    headers = mapOf("User-Agent" to userAgent, "Referer" to data)
+        if (filez4Links.isNotEmpty()) {
+            val tfaJs = runCatching {
+                app.get(
+                    url = "https://cdn.taboola.com/libtrc/unpkg/tfa.js",
+                    headers = mapOf("User-Agent" to userAgent, "Referer" to "$mainUrl/")
                 ).text
-                val d15Url = Regex("""https?://rs12fbv\.lol/data15\.php\?token=[^"' <>]+""")
-                    .find(fzHtml)?.value ?: return@forEachIndexed
+            }.getOrDefault("")
 
-                val d15Html = app.get(
-                    d15Url,
-                    headers = mapOf("User-Agent" to userAgent, "Referer" to fzUrl)
-                ).text
-                val coempUrl = Regex("""https?://www\.coempregos\.com\.br/[^"' <>]+""")
-                    .find(d15Html)?.value ?: return@forEachIndexed
+            filez4Links.forEachIndexed { idx, fzUrl ->
+                try {
+                    val fzHtml = app.get(
+                        fzUrl,
+                        headers = mapOf("User-Agent" to userAgent, "Referer" to data)
+                    ).text
+                    val d15Url = Regex("""https?://rs12fbv\.lol/data15\.php\?token=[^"' <>&\\]+""")
+                        .find(fzHtml)?.value ?: return@forEachIndexed
 
-                val coempHtml = app.get(
-                    coempUrl,
-                    headers = mapOf("User-Agent" to userAgent, "Referer" to d15Url)
-                ).text
-                val playerUrl = Regex("""https?://www\.gashita\.info/playerricas\.php\?[^"' <>]+""")
-                    .find(coempHtml.replace("\n", " "))?.value ?: return@forEachIndexed
+                    val d15Html = app.get(
+                        d15Url,
+                        headers = mapOf("User-Agent" to userAgent, "Referer" to fzUrl)
+                    ).text
+                    val coempUrl = Regex("""https?://www\.coempregos\.com\.br/[^"' <>&\\]+""")
+                        .find(d15Html)?.value ?: return@forEachIndexed
 
-                val playerHtml = app.get(
-                    playerUrl,
-                    headers = mapOf("User-Agent" to userAgent, "Referer" to coempUrl)
-                ).text
-                val vidUrl = Regex("""var\s+vid\s*=\s*["']([^"']+)["']""")
-                    .find(playerHtml)?.groupValues?.get(1) ?: return@forEachIndexed
+                    val coempHtml = app.get(
+                        coempUrl,
+                        headers = mapOf("User-Agent" to userAgent, "Referer" to d15Url)
+                    ).text
+                    val playerUrl = Regex("""https?://www\.gashita\.info/playerricas\.php\?[^"' <>&\\]+""")
+                        .find(coempHtml.replace("\n", " "))?.value ?: return@forEachIndexed
 
-                val step1Text = app.post(
-                    url = "https://ads.animeyabu.net/adblock2.php",
-                    headers = mapOf(
-                        "User-Agent" to userAgent,
-                        "Origin" to mainUrl,
-                        "Referer" to "$mainUrl/"
-                    ),
-                    data = mapOf(
-                        "category" to "client",
-                        "type" to "premium",
-                        "ad" to tfaJs,
-                        "url" to vidUrl
+                    val playerHtml = app.get(
+                        playerUrl,
+                        headers = mapOf("User-Agent" to userAgent, "Referer" to coempUrl)
+                    ).text
+                    val vidUrl = Regex("""var\s+vid\s*=\s*["']([^"']+)["']""")
+                        .find(playerHtml)?.groupValues?.get(1) ?: return@forEachIndexed
+
+                    val step1Text = app.post(
+                        url = "https://ads.animeyabu.net/adblock2.php",
+                        headers = mapOf(
+                            "User-Agent" to userAgent,
+                            "Origin" to mainUrl,
+                            "Referer" to "$mainUrl/"
+                        ),
+                        data = mapOf(
+                            "category" to "client",
+                            "type" to "premium",
+                            "ad" to tfaJs,
+                            "url" to vidUrl
+                        )
+                    ).text
+
+                    val token1 = Regex(""""publicidade"\s*:\s*"([^"]+)"""")
+                        .find(step1Text)?.groupValues?.get(1) ?: return@forEachIndexed
+
+                    val step2Text = app.get(
+                        url = "https://ads.animeyabu.net/adblock2.php",
+                        params = mapOf(
+                            "token" to token1,
+                            "url" to vidUrl
+                        ),
+                        headers = mapOf(
+                            "User-Agent" to userAgent,
+                            "Origin" to mainUrl,
+                            "Referer" to "$mainUrl/"
+                        )
+                    ).text
+
+                    val sigSuffix = Regex(""""publicidade"\s*:\s*"([^"]+)"""")
+                        .find(step2Text)?.groupValues?.get(1) ?: return@forEachIndexed
+
+                    val finalUrl = vidUrl + sigSuffix
+
+                    val tabKey = "p${idx + 1}"
+                    val tabLabel = tabLabels[tabKey]
+
+                    val (defaultLabel, quality) = when {
+                        vidUrl.contains("/zful/") -> "FullHD" to Qualities.P1080.value
+                        vidUrl.contains("/z333/") -> "HD" to Qualities.P720.value
+                        vidUrl.contains("/ziphonec/") -> "SD" to Qualities.P480.value
+                        else -> "Player ${idx + 1}" to Qualities.Unknown.value
+                    }
+
+                    val label = tabLabel?.takeIf { it.isNotBlank() } ?: defaultLabel
+
+                    callback.invoke(
+                        newExtractorLink(
+                            source = name,
+                            name = "$name ($label)",
+                            url = finalUrl,
+                            type = if (finalUrl.contains(".m3u8", ignoreCase = true)) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+                        ) {
+                            this.referer = "$mainUrl/"
+                            this.headers = mapOf("User-Agent" to userAgent)
+                            this.quality = quality
+                        }
                     )
-                ).text
-
-                val token1 = Regex(""""publicidade"\s*:\s*"([^"]+)"""")
-                    .find(step1Text)?.groupValues?.get(1) ?: return@forEachIndexed
-
-                val step2Text = app.get(
-                    url = "https://ads.animeyabu.net/adblock2.php",
-                    params = mapOf(
-                        "token" to token1,
-                        "url" to vidUrl
-                    ),
-                    headers = mapOf(
-                        "User-Agent" to userAgent,
-                        "Origin" to mainUrl,
-                        "Referer" to "$mainUrl/"
-                    )
-                ).text
-
-                val sigSuffix = Regex(""""publicidade"\s*:\s*"([^"]+)"""")
-                    .find(step2Text)?.groupValues?.get(1) ?: return@forEachIndexed
-
-                val finalUrl = vidUrl + sigSuffix
-
-                val tabKey = "p${idx + 1}"
-                val tabLabel = tabLabels[tabKey]
-
-                val (defaultLabel, quality) = when {
-                    vidUrl.contains("/zful/") -> "FullHD" to Qualities.P1080.value
-                    vidUrl.contains("/z333/") -> "HD" to Qualities.P720.value
-                    vidUrl.contains("/ziphonec/") -> "SD" to Qualities.P480.value
-                    else -> "Player ${idx + 1}" to Qualities.Unknown.value
+                    foundAny = true
+                } catch (_: Exception) {
                 }
+            }
+        }
 
-                val label = tabLabel?.takeIf { it.isNotBlank() } ?: defaultLabel
+        // Fallback direto caso a página já traga links de vídeo ou iframe sem passar por filez4
+        if (!foundAny) {
+            val doc = Jsoup.parse(epHtml, data)
+            val fallbackUrls = buildList {
+                doc.select("video source[src], video[src]").forEach { el ->
+                    fixUrlNull(el.attr("src").trim())?.let { add(it) }
+                }
+                doc.select("meta[itemprop='contentURL'][content]").forEach { el ->
+                    fixUrlNull(el.attr("content").trim())?.let { add(it) }
+                }
+            }.distinct()
 
+            fallbackUrls.forEachIndexed { idx, videoUrl ->
+                val quality = when {
+                    videoUrl.contains("1080") || videoUrl.contains("fullhd", ignoreCase = true) || videoUrl.contains("/zful/") -> Qualities.P1080.value
+                    videoUrl.contains("720") || videoUrl.contains("hd", ignoreCase = true) || videoUrl.contains("/z333/") -> Qualities.P720.value
+                    videoUrl.contains("sd", ignoreCase = true) || videoUrl.contains("iphonec", ignoreCase = true) || videoUrl.contains("/ziphonec/") -> Qualities.P480.value
+                    else -> Qualities.Unknown.value
+                }
                 callback.invoke(
                     newExtractorLink(
                         source = name,
-                        name = "$name ($label)",
-                        url = finalUrl,
-                        type = ExtractorLinkType.VIDEO
+                        name = "$name (Direto ${idx + 1})",
+                        url = videoUrl,
+                        type = if (videoUrl.contains(".m3u8", ignoreCase = true)) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
                     ) {
-                        this.referer = "$mainUrl/"
+                        this.referer = data
                         this.headers = mapOf("User-Agent" to userAgent)
                         this.quality = quality
                     }
                 )
                 foundAny = true
-            } catch (_: Exception) {
             }
+
+            doc.select("iframe[src]")
+                .mapNotNull { fixUrlNull(it.attr("src").trim()) }
+                .filterNot { it.contains("ads", ignoreCase = true) || it.contains("waust", ignoreCase = true) }
+                .distinct()
+                .forEach { iframeUrl ->
+                    if (loadExtractor(iframeUrl, data, subtitleCallback, callback)) {
+                        foundAny = true
+                    }
+                }
         }
 
         return foundAny
     }
-   }
+}
