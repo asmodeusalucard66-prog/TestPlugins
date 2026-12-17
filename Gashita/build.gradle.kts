@@ -28,9 +28,6 @@ kotlin {
 }
 
 dependencies {
-    val cloudstream by configurations
-    cloudstream("com.lagradost.cloudstream3:cloudstream:pre-release")
-
     implementation("org.jsoup:jsoup:1.18.3")
     implementation("com.fasterxml.jackson.module:jackson-module-kotlin:2.13.1")
 }
