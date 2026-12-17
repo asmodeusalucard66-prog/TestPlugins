@@ -43,14 +43,16 @@ class GashitaProvider : MainAPI() {
     }
 
     private fun Element.toAnimeSearchResult(): SearchResponse? {
-        val href = fixUrlNull(this.attr("href")) ?: return null
-        val title = this.attr("title").ifBlank {
+        val href: String = fixUrlNull(this.attr("href")) ?: return null
+        val rawTitle: String? = this.attr("title").ifBlank {
             this.selectFirst("h2, h3, .title, .animeTitle, span")?.text()
-        }?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        }
+        val title: String = rawTitle?.trim()?.takeIf { it.isNotBlank() } ?: return null
 
-        val posterUrl = fixUrlNull(
+        val posterUrl: String? = fixUrlNull(
             this.selectFirst("img")?.let { img ->
-                img.attr("data-src").ifBlank { img.attr("src") }
+                val dataSrc: String = img.attr("data-src")
+                dataSrc.ifBlank { img.attr("src") }
             }
         )
 
@@ -67,27 +69,27 @@ class GashitaProvider : MainAPI() {
         ).document
 
         val searchItems = doc.select(".epi_loop_item").mapNotNull { card ->
-            val linkEl = card.selectFirst("a[href]") ?: return@mapNotNull null
-            val href = fixUrlNull(linkEl.attr("href")) ?: return@mapNotNull null
-            val epSub = card.selectFirst(".epi_loop_nome_sub")?.text()?.trim().orEmpty()
-            val baseTitle = card.selectFirst(".epi_loop_nome")?.text()?.trim()
+            val linkEl: Element = card.selectFirst("a[href]") ?: return@mapNotNull null
+            val href: String = fixUrlNull(linkEl.attr("href")) ?: return@mapNotNull null
+            val epSub: String = card.selectFirst(".epi_loop_nome_sub")?.text()?.trim().orEmpty()
+            val rawBaseTitle: String? = card.selectFirst(".epi_loop_nome")?.text()?.trim()
                 ?.ifBlank { linkEl.attr("title") }
-                ?.trim()
-                ?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val baseTitle: String = rawBaseTitle?.trim()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
 
-            val fullTitle = if (epSub.isNotBlank() && !baseTitle.contains(epSub, ignoreCase = true)) {
+            val fullTitle: String = if (epSub.isNotBlank() && !baseTitle.contains(epSub, ignoreCase = true)) {
                 "$baseTitle - $epSub"
             } else {
                 baseTitle
             }
 
-            val posterUrl = fixUrlNull(
+            val posterUrl: String? = fixUrlNull(
                 card.selectFirst("img")?.let { img ->
-                    img.attr("data-src").ifBlank { img.attr("src") }
+                    val dataSrc: String = img.attr("data-src")
+                    dataSrc.ifBlank { img.attr("src") }
                 }
             )
 
-            val isDub = fullTitle.contains("dublado", ignoreCase = true)
+            val isDub: Boolean = fullTitle.contains("dublado", ignoreCase = true)
             newAnimeSearchResponse(fullTitle, href, TvType.Anime) {
                 this.posterUrl = posterUrl
                 addDubStatus(isDub, !isDub)
@@ -107,13 +109,14 @@ class GashitaProvider : MainAPI() {
 
         // Se a URL já for uma página de episódio (/video/...), resolve direto como item único
         if (url.contains("/video/")) {
-            val epTitle = doc.selectFirst("h1, meta[property=og:title]")
+            val rawEpTitle: String? = doc.selectFirst("h1, meta[property=og:title]")
                 ?.let { if (it.tagName() == "meta") it.attr("content") else it.text() }
+            val epTitle: String = rawEpTitle
                 ?.removeSuffix(" - Gashita")
                 ?.trim()
                 ?.takeIf { it.isNotBlank() } ?: "Episódio"
 
-            val poster = fixUrlNull(doc.selectFirst("meta[property=og:image]")?.attr("content"))
+            val poster: String? = fixUrlNull(doc.selectFirst("meta[property=og:image]")?.attr("content"))
             val ep = newEpisode(url) {
                 this.name = epTitle
                 this.episode = Regex("""(\d+)""").find(epTitle)?.groupValues?.get(1)?.toIntOrNull() ?: 1
@@ -125,23 +128,23 @@ class GashitaProvider : MainAPI() {
             }
         }
 
-        val title = doc.selectFirst(".anime_container_titulo")?.text()?.trim()
+        val title: String = doc.selectFirst(".anime_container_titulo")?.text()?.trim()
             ?: doc.selectFirst("h1")?.text()?.trim()
             ?: doc.selectFirst("meta[property=og:title]")?.attr("content")
                 ?.removeSuffix(" - Gashita")?.trim()
             ?: return null
 
-        val poster = fixUrlNull(
+        val poster: String? = fixUrlNull(
             doc.selectFirst("meta[property=og:image]")?.attr("content")
                 ?: doc.selectFirst(".anime_container_titulo")?.parent()?.selectFirst("img")?.attr("src")
         )
 
-        val description = doc.selectFirst("meta[property=og:description]")?.attr("content")
+        val description: String? = doc.selectFirst("meta[property=og:description]")?.attr("content")
             ?.replace(Regex("""<[^>]+>"""), "")
             ?.trim()
 
-        val seasonText = doc.selectFirst("a[href*='/temporada/']")?.text()?.trim()
-        val isDubbed = title.contains("dublado", ignoreCase = true) ||
+        val seasonText: String? = doc.selectFirst("a[href*='/temporada/']")?.text()?.trim()
+        val isDubbed: Boolean = title.contains("dublado", ignoreCase = true) ||
             url.contains("dublado", ignoreCase = true)
 
         val episodeElements = doc.select(".animepag_episodios_container .animepag_episodios_item a[href*='/video/']")
@@ -149,13 +152,13 @@ class GashitaProvider : MainAPI() {
             .distinctBy { it.attr("abs:href") }
 
         val episodes = episodeElements.mapIndexedNotNull { index, el ->
-            val epUrl = fixUrlNull(el.attr("href")) ?: return@mapIndexedNotNull null
-            val rawText = el.attr("title").ifBlank { el.text() }.trim()
-            val epNum = Regex("""(?:ep(?:is[oó]dio)?\s*)?(\d+)""", RegexOption.IGNORE_CASE)
+            val epUrl: String = fixUrlNull(el.attr("href")) ?: return@mapIndexedNotNull null
+            val rawText: String = el.attr("title").ifBlank { el.text() }.trim()
+            val epNum: Int = Regex("""(?:ep(?:is[oó]dio)?\s*)?(\d+)""", RegexOption.IGNORE_CASE)
                 .find(rawText)?.groupValues?.get(1)?.toIntOrNull()
                 ?: (index + 1)
 
-            val epName = if (seasonText != null && !rawText.contains(seasonText, ignoreCase = true)) {
+            val epName: String = if (seasonText != null && !rawText.contains(seasonText, ignoreCase = true)) {
                 rawText.ifBlank { "Episódio $epNum ($seasonText)" }
             } else {
                 rawText.ifBlank { "Episódio $epNum" }
