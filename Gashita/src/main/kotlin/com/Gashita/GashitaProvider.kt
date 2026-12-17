@@ -323,7 +323,7 @@ class GashitaProvider : MainAPI() {
         }
     }
 
-    override suspend fun loadLinks(
+        override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
         subtitleCallback: (SubtitleFile) -> Unit,
@@ -378,17 +378,18 @@ class GashitaProvider : MainAPI() {
                     headers = mapOf("User-Agent" to userAgent, "Referer" to coempUrl)
                 ).text
 
-                val vidUrl = Regex("""var\s+vid\s*=\s*["']([^"']+)["']""")
+                val queryUrl = Regex("""[?&]url=([^&"'\s<>]+)""")
+                    .find(playerUrl)?.groupValues?.get(1)
+                    ?.let { java.net.URLDecoder.decode(it, "UTF-8") }
+
+                val jsVid = Regex("""var\s+vid\s*=\s*["']([^"']+)["']""")
                     .find(playerHtml)?.groupValues?.get(1)
-                    ?: Regex("""https?://[^"' <>&\\]+\.(?:mp4|m3u8)[^"' <>&\\]*""")
-                        .find(playerHtml)?.value
+                    ?.takeIf { it.isNotBlank() }
 
-                val tabKey = "p${idx + 1}"
-                val tabLabel = tabLabels[tabKey]
+                val vidUrl = jsVid ?: queryUrl ?: return@forEachIndexed
+                if (vidUrl.contains("pixverse_mp4_media", ignoreCase = true)) return@forEachIndexed
 
-                if (vidUrl.isNullOrBlank()) return@forEachIndexed
-
-                val finalUrl = if (tfaJs.isNotBlank() && !vidUrl.contains(".m3u8", ignoreCase = true)) {
+                val signedUrl = if (tfaJs.isNotBlank() && !vidUrl.contains(".m3u8", ignoreCase = true)) {
                     val step1Text = runCatching {
                         app.post(
                             url = "https://ads.animeyabu.net/adblock2.php",
@@ -409,7 +410,7 @@ class GashitaProvider : MainAPI() {
                     val token1 = Regex(""""publicidade"\s*:\s*"([^"]+)"""")
                         .find(step1Text)?.groupValues?.get(1)
 
-                    if (token1 != null) {
+                    if (!token1.isNullOrBlank()) {
                         val step2Text = runCatching {
                             app.get(
                                 url = "https://ads.animeyabu.net/adblock2.php",
@@ -427,7 +428,12 @@ class GashitaProvider : MainAPI() {
 
                         val sigSuffix = Regex(""""publicidade"\s*:\s*"([^"]+)"""")
                             .find(step2Text)?.groupValues?.get(1).orEmpty()
-                        vidUrl + sigSuffix
+
+                        if (sigSuffix.isNotBlank() && !sigSuffix.equals("undefined", ignoreCase = true)) {
+                            vidUrl + sigSuffix
+                        } else {
+                            vidUrl
+                        }
                     } else {
                         vidUrl
                     }
@@ -435,15 +441,15 @@ class GashitaProvider : MainAPI() {
                     vidUrl
                 }
 
+                val tabKey = "p${idx + 1}"
+                val tabLabel = tabLabels[tabKey]
+
                 val (defaultLabel, quality) = when {
-                    finalUrl.contains("1080") || finalUrl.contains("fullhd", ignoreCase = true) ||
-                        finalUrl.contains("/zful/") || playerUrl.contains("fullhd", ignoreCase = true) ->
+                    vidUrl.contains("/zful/", ignoreCase = true) || vidUrl.contains("1080") ->
                         "FullHD" to Qualities.P1080.value
-                    finalUrl.contains("720") || finalUrl.contains("hd", ignoreCase = true) ||
-                        finalUrl.contains("/z333/") || playerUrl.contains("apphd", ignoreCase = true) ->
+                    vidUrl.contains("/z333/", ignoreCase = true) || vidUrl.contains("720") ->
                         "HD" to Qualities.P720.value
-                    finalUrl.contains("480") || finalUrl.contains("sd", ignoreCase = true) ||
-                        finalUrl.contains("/ziphonec/") || finalUrl.contains("iphonec", ignoreCase = true) ->
+                    vidUrl.contains("/ziphonec/", ignoreCase = true) || vidUrl.contains("480") || vidUrl.contains("sd", ignoreCase = true) ->
                         "SD" to Qualities.P480.value
                     else -> "Player ${idx + 1}" to Qualities.Unknown.value
                 }
@@ -454,8 +460,8 @@ class GashitaProvider : MainAPI() {
                     newExtractorLink(
                         source = name,
                         name = "$name ($label)",
-                        url = finalUrl,
-                        type = if (finalUrl.contains(".m3u8", ignoreCase = true)) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+                        url = signedUrl,
+                        type = if (signedUrl.contains(".m3u8", ignoreCase = true)) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
                     ) {
                         this.referer = "$mainUrl/"
                         this.headers = mapOf("User-Agent" to userAgent, "Referer" to "$mainUrl/")
@@ -467,50 +473,6 @@ class GashitaProvider : MainAPI() {
             }
         }
 
-        if (!foundAny) {
-            val doc = Jsoup.parse(epHtml, data)
-            val fallbackUrls = buildList {
-                doc.select("video source[src], video[src]").forEach { el ->
-                    fixUrlNull(el.attr("src").trim())?.let { add(it) }
-                }
-                doc.select("meta[itemprop='contentURL'][content]").forEach { el ->
-                    fixUrlNull(el.attr("content").trim())?.let { add(it) }
-                }
-            }.distinct()
-
-            fallbackUrls.forEachIndexed { idx, videoUrl ->
-                val quality = when {
-                    videoUrl.contains("1080") || videoUrl.contains("fullhd", ignoreCase = true) || videoUrl.contains("/zful/") -> Qualities.P1080.value
-                    videoUrl.contains("720") || videoUrl.contains("hd", ignoreCase = true) || videoUrl.contains("/z333/") -> Qualities.P720.value
-                    videoUrl.contains("sd", ignoreCase = true) || videoUrl.contains("iphonec", ignoreCase = true) || videoUrl.contains("/ziphonec/") -> Qualities.P480.value
-                    else -> Qualities.Unknown.value
-                }
-                callback.invoke(
-                    newExtractorLink(
-                        source = name,
-                        name = "$name (Direto ${idx + 1})",
-                        url = videoUrl,
-                        type = if (videoUrl.contains(".m3u8", ignoreCase = true)) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
-                    ) {
-                        this.referer = data
-                        this.headers = mapOf("User-Agent" to userAgent, "Referer" to data)
-                        this.quality = quality
-                    }
-                )
-                foundAny = true
-            }
-
-            doc.select("iframe[src]")
-                .mapNotNull { fixUrlNull(it.attr("src").trim()) }
-                .filterNot { it.contains("ads", ignoreCase = true) || it.contains("waust", ignoreCase = true) }
-                .distinct()
-                .forEach { iframeUrl ->
-                    if (loadExtractor(iframeUrl, data, subtitleCallback, callback)) {
-                        foundAny = true
-                    }
-                }
-        }
-
         return foundAny
     }
-}
+    }
