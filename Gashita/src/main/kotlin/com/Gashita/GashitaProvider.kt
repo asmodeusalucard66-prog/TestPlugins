@@ -2,6 +2,8 @@ package com.Gashita
 
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
+import java.net.URLDecoder
+import kotlin.random.Random
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 
@@ -25,6 +27,20 @@ class GashitaProvider : MainAPI() {
         "Referer" to "$mainUrl/"
     )
 
+    private val spoofedReferrers = listOf(
+        "https://www.facebook.com/",
+        "https://google.com.br/",
+        "https://google.com/",
+        "https://youtube.com/",
+        "https://bing.com/",
+        "https://br.pinterest.com/",
+        "https://br.search.yahoo.com/",
+        "https://t.co/"
+    )
+
+    private fun pickSpoofedReferer(): String =
+        spoofedReferrers[Random.nextInt(spoofedReferrers.size)]
+
     private fun fixMojibake(input: String): String {
         if (!input.contains("Ã")) return input
         return runCatching {
@@ -32,6 +48,39 @@ class GashitaProvider : MainAPI() {
             val decoded = String(bytes, Charsets.UTF_8)
             if (decoded.contains("\uFFFD")) input else decoded
         }.getOrDefault(input)
+    }
+
+    private fun extractMetaRefreshUrl(html: String, baseUrl: String): String? {
+        val docMatch = Jsoup.parse(html, baseUrl)
+            .selectFirst("meta[http-equiv~=(?i)^refresh$][content]")
+            ?.attr("content")
+
+        val rawTarget = docMatch?.let { content ->
+            Regex("""url\s*=\s*([^;'" >]+)""", RegexOption.IGNORE_CASE)
+                .find(content)?.groupValues?.get(1)
+        } ?: Regex(
+            """<meta[^>]+http-equiv=["']?refresh["']?[^>]+content=["'][^"']*url\s*=\s*([^"'>\s;]+)""",
+            RegexOption.IGNORE_CASE
+        ).find(html)?.groupValues?.get(1)
+
+        val cleaned = rawTarget?.trim()?.removeSurrounding("\"")?.removeSurrounding("'")
+            ?.replace("&amp;", "&")
+            ?.takeIf { it.isNotBlank() } ?: return null
+
+        return fixUrlNull(cleaned) ?: if (cleaned.startsWith("http")) cleaned else null
+    }
+
+    private fun appendQuerySuffix(baseUrl: String, suffix: String): String {
+        val cleanSuffix = suffix.trim()
+        if (cleanSuffix.isBlank()) return baseUrl
+        return if (baseUrl.contains("?")) {
+            if (cleanSuffix.startsWith("?")) baseUrl + "&" + cleanSuffix.drop(1)
+            else if (cleanSuffix.startsWith("&")) baseUrl + cleanSuffix
+            else "$baseUrl&$cleanSuffix"
+        } else {
+            if (cleanSuffix.startsWith("?")) baseUrl + cleanSuffix
+            else "$baseUrl?$cleanSuffix"
+        }
     }
 
     override val mainPage = mainPageOf(
@@ -332,9 +381,19 @@ class GashitaProvider : MainAPI() {
         val epHtml = app.get(data, headers = defaultHeaders).text
         var foundAny = false
 
-        val tabLabels = Regex("""aba-tg=["']([^"']+)["'][^>]*>([^<]+)<""")
-            .findAll(epHtml)
-            .associate { it.groupValues[1].trim() to it.groupValues[2].trim() }
+        val epDoc = Jsoup.parse(epHtml, data)
+        val tabLabels = buildMap<String, String> {
+            epDoc.select("[aba-tg]").forEach { el ->
+                val key = el.attr("aba-tg").trim()
+                val label = el.text().trim()
+                if (key.isNotBlank() && label.isNotBlank()) put(key, label)
+            }
+            Regex("""aba-tg=["']([^"']+)["'][^>]*>([^<]+)<""").findAll(epHtml).forEach { m ->
+                val key = m.groupValues[1].trim()
+                val label = m.groupValues[2].trim()
+                if (key.isNotBlank() && label.isNotBlank() && !containsKey(key)) put(key, label)
+            }
+        }
 
         val filez4Links = Regex("""https?://[^"' <>&\\]*fatshark[^"' <>&\\]*/filez4\.php\?t=[^"' <>&\\]+""")
             .findAll(epHtml)
@@ -351,23 +410,29 @@ class GashitaProvider : MainAPI() {
 
         filez4Links.forEachIndexed { idx, fzUrl ->
             try {
+                val refFromEp = pickSpoofedReferer()
                 val fzHtml = app.get(
                     fzUrl,
                     headers = mapOf("User-Agent" to userAgent, "Referer" to data)
                 ).text
-                val d15Url = Regex("""https?://[^"' <>&\\]+/data15\.php\?[^"' <>&\\]+""")
-                    .find(fzHtml)?.value?.replace("&amp;", "&") ?: return@forEachIndexed
+                val d15Url = extractMetaRefreshUrl(fzHtml, fzUrl)
+                    ?: Regex("""https?://[^"' <>&\\]+/data15\.php\?[^"' <>&\\]+""")
+                        .find(fzHtml)?.value?.replace("&amp;", "&")
+                    ?: return@forEachIndexed
 
                 val d15Html = app.get(
                     d15Url,
-                    headers = mapOf("User-Agent" to userAgent, "Referer" to fzUrl)
+                    headers = mapOf("User-Agent" to userAgent, "Referer" to refFromEp)
                 ).text
-                val coempUrl = Regex("""https?://[^"' <>&\\]*coempregos[^"' <>&\\]*""")
-                    .find(d15Html)?.value?.replace("&amp;", "&") ?: return@forEachIndexed
+                val coempUrl = extractMetaRefreshUrl(d15Html, d15Url)
+                    ?: Regex("""https?://[^"' <>&\\]*coempregos[^"' <>&\\]*""")
+                        .find(d15Html)?.value?.replace("&amp;", "&")
+                    ?: return@forEachIndexed
 
+                val refToCoemp = pickSpoofedReferer()
                 val coempHtml = app.get(
                     coempUrl,
-                    headers = mapOf("User-Agent" to userAgent, "Referer" to d15Url)
+                    headers = mapOf("User-Agent" to userAgent, "Referer" to refToCoemp)
                 ).text
                 val playerUrl = Regex("""https?://[^"' <>&\\]+/playerricas\.php\?[^"' <>&\\]+""")
                     .find(coempHtml.replace("\n", " "))?.value?.replace("&amp;", "&")
@@ -380,7 +445,7 @@ class GashitaProvider : MainAPI() {
 
                 val queryUrl = Regex("""[?&]url=([^&"'\s<>]+)""")
                     .find(playerUrl)?.groupValues?.get(1)
-                    ?.let { java.net.URLDecoder.decode(it, "UTF-8") }
+                    ?.let { URLDecoder.decode(it, "UTF-8") }
 
                 val jsVid = Regex("""var\s+vid\s*=\s*["']([^"']+)["']""")
                     .find(playerHtml)?.groupValues?.get(1)
@@ -389,14 +454,16 @@ class GashitaProvider : MainAPI() {
                 val vidUrl = jsVid ?: queryUrl ?: return@forEachIndexed
                 if (vidUrl.contains("pixverse_mp4_media", ignoreCase = true)) return@forEachIndexed
 
-                val signedUrl = if (tfaJs.isNotBlank() && !vidUrl.contains(".m3u8", ignoreCase = true)) {
+                val isR2Url = vidUrl.contains(".r2.cloudflarestorage.com", ignoreCase = true)
+
+                val finalStreamUrl: String? = if (tfaJs.isNotBlank() && !vidUrl.contains(".m3u8", ignoreCase = true)) {
                     val step1Text = runCatching {
                         app.post(
                             url = "https://ads.animeyabu.net/adblock2.php",
                             headers = mapOf(
                                 "User-Agent" to userAgent,
-                                "Origin" to mainUrl,
-                                "Referer" to "$mainUrl/"
+                                "Origin" to "https://www.gashita.info",
+                                "Referer" to playerUrl
                             ),
                             data = mapOf(
                                 "category" to "client",
@@ -420,8 +487,8 @@ class GashitaProvider : MainAPI() {
                                 ),
                                 headers = mapOf(
                                     "User-Agent" to userAgent,
-                                    "Origin" to mainUrl,
-                                    "Referer" to "$mainUrl/"
+                                    "Origin" to "https://www.gashita.info",
+                                    "Referer" to playerUrl
                                 )
                             ).text
                         }.getOrDefault("")
@@ -429,18 +496,23 @@ class GashitaProvider : MainAPI() {
                         val sigSuffix = Regex(""""publicidade"\s*:\s*"([^"]+)"""")
                             .find(step2Text)?.groupValues?.get(1).orEmpty()
 
-                        if (sigSuffix.isNotBlank() && !sigSuffix.equals("undefined", ignoreCase = true)) {
-                            vidUrl + sigSuffix
-                        } else {
-                            vidUrl
+                        val hasValidSig = sigSuffix.isNotBlank() &&
+                            !sigSuffix.equals("undefined", ignoreCase = true) &&
+                            sigSuffix.contains("X-Amz-Signature", ignoreCase = true)
+
+                        when {
+                            hasValidSig -> appendQuerySuffix(vidUrl, sigSuffix)
+                            isR2Url -> null
+                            else -> vidUrl
                         }
                     } else {
-                        vidUrl
+                        if (isR2Url) null else vidUrl
                     }
                 } else {
-                    vidUrl
+                    if (isR2Url) null else vidUrl
                 }
 
+                val playableUrl = finalStreamUrl ?: return@forEachIndexed
                 val tabKey = "p${idx + 1}"
                 val tabLabel = tabLabels[tabKey]
 
@@ -460,11 +532,14 @@ class GashitaProvider : MainAPI() {
                     newExtractorLink(
                         source = name,
                         name = "$name ($label)",
-                        url = signedUrl,
-                        type = if (signedUrl.contains(".m3u8", ignoreCase = true)) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+                        url = playableUrl,
+                        type = if (playableUrl.contains(".m3u8", ignoreCase = true)) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
                     ) {
-                        this.referer = "$mainUrl/"
-                        this.headers = mapOf("User-Agent" to userAgent, "Referer" to "$mainUrl/")
+                        this.referer = playerUrl
+                        this.headers = mapOf(
+                            "User-Agent" to userAgent,
+                            "Referer" to playerUrl
+                        )
                         this.quality = quality
                     }
                 )
@@ -474,12 +549,11 @@ class GashitaProvider : MainAPI() {
         }
 
         if (!foundAny) {
-            val doc = Jsoup.parse(epHtml, data)
             val fallbackUrls = buildList {
-                doc.select("video source[src], video[src]").forEach { el ->
+                epDoc.select("video source[src], video[src]").forEach { el ->
                     fixUrlNull(el.attr("src").trim())?.let { add(it) }
                 }
-                doc.select("meta[itemprop='contentURL'][content]").forEach { el ->
+                epDoc.select("meta[itemprop='contentURL'][content]").forEach { el ->
                     fixUrlNull(el.attr("content").trim())?.let { add(it) }
                 }
             }.filterNot { it.contains("pixverse_mp4_media", ignoreCase = true) }
@@ -507,7 +581,7 @@ class GashitaProvider : MainAPI() {
                 foundAny = true
             }
 
-            doc.select("iframe[src]")
+            epDoc.select("iframe[src]")
                 .mapNotNull { fixUrlNull(it.attr("src").trim()) }
                 .filterNot { it.contains("ads", ignoreCase = true) || it.contains("waust", ignoreCase = true) }
                 .distinct()
