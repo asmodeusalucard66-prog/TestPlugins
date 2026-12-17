@@ -125,6 +125,26 @@
         "name": "AnRoll"
     },
     {
+        "iconUrl": "https://www.dattebayo-br.com/favicon.png",
+        "fileHash": "sha256-62d5ab27e7aec5a62c8f812c769c6f20733c8225acf644dea6632124f222358c",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/asmodeusalucard66-prog/TestPlugins",
+        "fileSize": 29135,
+        "status": 1,
+        "language": "pt-br",
+        "authors": [
+            "user"
+        ],
+        "tvTypes": [
+            "Anime, AsianDrama"
+        ],
+        "version": 1,
+        "internalName": "DattebayoBR",
+        "description": "DattebayoBR Animes Online",
+        "url": "https://raw.githubusercontent.com/asmodeusalucard66-prog/TestPlugins/builds/DattebayoBR.cs3",
+        "name": "DattebayoBR"
+    },
+    {
         "iconUrl": "https://upload.wikimedia.org/wikipedia/commons/2/2f/Korduene_Logo.png",
         "fileHash": "sha256-bd9774120857509326ddd9015467b2e3cb22fa5333c39596689e202666609f0e",
         "apiVersion": 1,
