@@ -251,10 +251,10 @@
     },
     {
         "iconUrl": "https://prod-api.tomatoanimes.com/favicon.ico",
-        "fileHash": "sha256-b85b944fdac880d17adefee1921a9787d695791343f451fe51e7a08abed7fac3",
+        "fileHash": "sha256-c8ffb801465b3b7fbfd367aff41ece1a31474b06c5c7294877342362b253188d",
         "apiVersion": 1,
         "repositoryUrl": "https://github.com/asmodeusalucard66-prog/TestPlugins",
-        "fileSize": 28642,
+        "fileSize": 28785,
         "status": 1,
         "language": "pt-br",
         "authors": [
