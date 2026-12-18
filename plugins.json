@@ -146,10 +146,10 @@
     },
     {
         "iconUrl": "https://upload.wikimedia.org/wikipedia/commons/2/2f/Korduene_Logo.png",
-        "fileHash": "sha256-bd9774120857509326ddd9015467b2e3cb22fa5333c39596689e202666609f0e",
+        "fileHash": "sha256-de95f731dfd4aebb5ccdfd5c47951957a78bddc23d7c32126acc7726d6225157",
         "apiVersion": 1,
         "repositoryUrl": "https://github.com/asmodeusalucard66-prog/TestPlugins",
-        "fileSize": 39236,
+        "fileSize": 39235,
         "status": 1,
         "language": "en",
         "authors": [
@@ -248,5 +248,27 @@
         "description": "Tokyvideo Brasil (S\u00e9ries e Desenhos)",
         "url": "https://raw.githubusercontent.com/asmodeusalucard66-prog/TestPlugins/builds/Tokyvideo.cs3",
         "name": "Tokyvideo"
+    },
+    {
+        "iconUrl": "https://prod-api.tomatoanimes.com/favicon.ico",
+        "fileHash": "sha256-e45de23642693521e9f6ee7d82da5e6c7a0f1e4b7c87a3205373f047725d2f63",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/asmodeusalucard66-prog/TestPlugins",
+        "fileSize": 27785,
+        "status": 1,
+        "language": "pt-br",
+        "authors": [
+            "user"
+        ],
+        "tvTypes": [
+            "Anime",
+            "AnimeMovie",
+            "OVA"
+        ],
+        "version": -1,
+        "internalName": "Tomato",
+        "description": "Tomato Animes provider (auth via token)",
+        "url": "https://raw.githubusercontent.com/asmodeusalucard66-prog/TestPlugins/builds/Tomato.cs3",
+        "name": "Tomato"
     }
 ]
