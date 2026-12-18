@@ -31,8 +31,7 @@ class TomatoProvider(private val appContext: Context) : MainAPI() {
         .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false)
 
     private fun getActiveToken(): String {
-        val fromPrefs = TomatoPlugin.getToken(appContext)
-        val raw = if (fromPrefs.isNotBlank()) fromPrefs else BuildConfig.TOMATO_DEFAULT_TOKEN
+        val raw = TomatoPlugin.getToken(appContext)
         return raw.trim()
             .removePrefix("Bearer ")
             .removePrefix("bearer ")
