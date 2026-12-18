@@ -178,13 +178,16 @@ class TomatoProvider(private val appContext: Context) : MainAPI() {
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse? {
         val raw = executeRequest("$mainUrl/v2/animes/feed")
+        if (raw.isBlank()) return null
 
+        val feedListType = mapper.typeFactory.constructCollectionType(
+            List::class.java,
+            FeedSectionDto::class.java
+        )
         val sections: List<FeedSectionDto> = runCatching {
-            mapper.readValue(
-                raw,
-                mapper.typeFactory.constructCollectionType(List::class.java, FeedSectionDto::class.java)
-            )
-        }.getOrNull().orEmpty()
+            @Suppress("UNCHECKED_CAST")
+            mapper.readValue(raw, feedListType) as List<FeedSectionDto>
+        }.getOrDefault(emptyList())
 
         val lists = sections.mapNotNull { section ->
             val items = section.data.orEmpty().mapNotNull { it.toSearchResponse() }
