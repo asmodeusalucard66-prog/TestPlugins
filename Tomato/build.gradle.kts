@@ -1,3 +1,5 @@
+version = 1
+
 import com.lagradost.cloudstream3.gradle.CloudstreamExtension
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
@@ -10,7 +12,7 @@ plugins {
 val localToken: String =
     providers.gradleProperty("TOMATO_TOKEN")
         .orElse(providers.environmentVariable("TOMATO_TOKEN"))
-        .orElse("")
+        .orElse("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6MTU4MjI3NTYsInV1aWQiOiI1YTExMjdmNy00MjkxLTRjZTctOTY5My01ZTM0ZWM1NGQ5MDciLCJpYXQiOjE3OTc2MDcxNjl9.Hsrau7kUTWr5hbAU6olrex4oketQFaFKn-FiK8ls2Rc")
         .get()
 
 android {
