@@ -54,4 +54,3 @@ dependencies {
     implementation("com.fasterxml.jackson.module:jackson-module-kotlin:2.16.1")
     cloudstream("com.lagradost.cloudstream3:cloudstream:pre-release")
 }
-}
