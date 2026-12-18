@@ -29,11 +29,17 @@ jobs:
       - name: Prepare Pages
         run: |
           mkdir -p pages_out
-          find . -name "*.cs3" -exec cp {} pages_out/ \;
-          cp build/plugins.json pages_out/ 2>/dev/null || find . -name "plugins.json" -exec cp {} pages_out/ \;
+          find . -path "./pages_out" -prune -o -name "*.cs3" -exec cp {} pages_out/ \;
+          cp build/plugins.json pages_out/ 2>/dev/null || find . -path "./pages_out" -prune -o -name "plugins.json" -exec cp {} pages_out/ \;
+      - name: Upload CS3 artifacts
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cloudstream-plugins
+          path: pages_out/*.cs3
+          if-no-files-found: ignore
       - uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           publish_branch: builds
           publish_dir: ./pages_out
-
