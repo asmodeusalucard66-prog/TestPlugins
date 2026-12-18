@@ -248,27 +248,5 @@
         "description": "Tokyvideo Brasil (S\u00e9ries e Desenhos)",
         "url": "https://raw.githubusercontent.com/asmodeusalucard66-prog/TestPlugins/builds/Tokyvideo.cs3",
         "name": "Tokyvideo"
-    },
-    {
-        "iconUrl": "https://prod-api.tomatoanimes.com/favicon.ico",
-        "fileHash": "sha256-9a0b8b1e322fc3ecfb874812ec79a9d4f180604a0cead8742735a1af23827e52",
-        "apiVersion": 1,
-        "repositoryUrl": "https://github.com/asmodeusalucard66-prog/TestPlugins",
-        "fileSize": 28023,
-        "status": 1,
-        "language": "pt-br",
-        "authors": [
-            "user"
-        ],
-        "tvTypes": [
-            "Anime",
-            "AnimeMovie",
-            "OVA"
-        ],
-        "version": -1,
-        "internalName": "Tomato",
-        "description": "Tomato Animes provider (auth via token)",
-        "url": "https://raw.githubusercontent.com/asmodeusalucard66-prog/TestPlugins/builds/Tomato.cs3",
-        "name": "Tomato"
     }
 ]
