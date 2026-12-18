@@ -8,8 +8,6 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.module.kotlin.registerKotlinModule
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -71,19 +69,21 @@ class TomatoProvider(private val appContext: Context) : MainAPI() {
             .build()
     }
 
-    private suspend fun executeRequest(
+    private fun executeRequest(
         url: String,
         body: RequestBody? = null
-    ): String = withContext(Dispatchers.IO) {
+    ): String {
         val builder = Request.Builder().url(url)
         if (body != null) {
             builder.post(body)
         } else {
             builder.get()
         }
-        httpClient.newCall(builder.build()).execute().use { resp ->
-            resp.body?.string().orEmpty()
-        }
+        return runCatching {
+            httpClient.newCall(builder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) "" else resp.body?.string().orEmpty()
+            }
+        }.getOrDefault("")
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
