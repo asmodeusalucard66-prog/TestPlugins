@@ -24,6 +24,7 @@ class TomatoProvider(private val appContext: Context) : MainAPI() {
     override val supportedTypes = setOf(TvType.Anime, TvType.AnimeMovie, TvType.OVA)
 
     private val appVersion = "1.4.3"
+    private val defaultToken = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6MTU4MjI3NTYsInV1aWQiOiI1YTExMjdmNy00MjkxLTRjZTctOTY5My01ZTM0ZWM1NGQ5MDciLCJpYXQiOjE3OTc2MDcxNjl9.Hsrau7kUTWr5hbAU6olrex4oketQFaFKn-FiK8ls2Rc"
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     private val mapper: ObjectMapper = ObjectMapper()
@@ -31,7 +32,8 @@ class TomatoProvider(private val appContext: Context) : MainAPI() {
         .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false)
 
     private fun getActiveToken(): String {
-        val raw = TomatoPlugin.getToken(appContext)
+        val saved = TomatoPlugin.getToken(appContext).trim()
+        val raw = if (saved.isNotBlank()) saved else defaultToken
         return raw.trim()
             .removePrefix("Bearer ")
             .removePrefix("bearer ")
@@ -239,103 +241,91 @@ class TomatoProvider(private val appContext: Context) : MainAPI() {
         val seasons = container.animeSeasons.orEmpty().sortedBy { it.seasonNumber ?: 1 }
 
         for (season in seasons) {
-            val sId = season.seasonId ?: continue
-            val sNum = season.seasonNumber ?: 1
-            val isSeasonDub = season.seasonDubbed == 1
-            var epPage = 0
-
-            while (true) {
-                val reqPayload = mapper.writeValueAsString(
-                    mapOf(
-                        "token" to token,
-                        "page" to epPage,
-                        "order" to "ASC"
-                    )
-                ).toRequestBody(jsonMediaType)
-
-                val epRaw = executeRequest("$mainUrl/season/$sId/episodes", body = reqPayload)
-
-                val epRes = runCatching {
-                    mapper.readValue(epRaw, SeasonEpisodesResponseDto::class.java)
-                }.getOrNull()
-
-                val list = epRes?.data ?: epRes?.episodes.orEmpty()
-                if (list.isEmpty()) break
-
-                list.forEach { ep ->
-                    val epId = ep.epId ?: return@forEach
-                    val epNumInt = ep.epNumber?.toInt()
-                    val epObj = newEpisode("$mainUrl/v2/anime/episode/$epId/stream") {
-                        this.name = ep.epName?.trim()?.takeIf { it.isNotBlank() }
-                            ?: "Episódio ${epNumInt ?: ""}"
-                        this.season = sNum
-                        this.episode = epNumInt
-                        this.posterUrl = ep.epThumbnail
-                    }
-                    if (isSeasonDub || ep.dubbed == true) {
-                        dubEpisodes.add(epObj)
-                    } else {
-                        subEpisodes.add(epObj)
-                    }
-                }
-
-                if (list.size < 25) break
-                epPage++
-            }
-        }
-
-        return newAnimeLoadResponse(title, targetUrl, TvType.Anime) {
-            this.posterUrl = poster
-            this.plot = details.animeDescription
-            this.tags = tags
-            if (subEpisodes.isNotEmpty()) addEpisodes(DubStatus.Subbed, subEpisodes)
-            if (dubEpisodes.isNotEmpty()) addEpisodes(DubStatus.Dubbed, dubEpisodes)
-        }
-    }
-
-    override suspend fun loadLinks(
-        data: String,
-        isCasting: Boolean,
-        subtitleCallback: (SubtitleFile) -> Unit,
-        callback: (ExtractorLink) -> Unit
-    ): Boolean {
-        val targetUrl = if (data.startsWith("http")) data else "$mainUrl/v2/anime/episode/$data/stream"
-        val raw = executeRequest(targetUrl)
-
-        val info = runCatching { mapper.readValue(raw, EpisodeInfoDto::class.java) }.getOrNull()
-            ?: return false
-        val streams = info.streams ?: return false
-
-        val candidates = listOfNotNull(
-            streams.fhd?.trim()?.takeIf { it.isNotBlank() }?.let { Triple(it, "1080p", Qualities.P1080.value) },
-            streams.mhd?.trim()?.takeIf { it.isNotBlank() }?.let { Triple(it, "720p", Qualities.P720.value) },
-            streams.shd?.trim()?.takeIf { it.isNotBlank() }?.let { Triple(it, "480p", Qualities.P480.value) }
-        )
-
-        if (candidates.isEmpty()) return false
-
-        candidates.forEach { (streamUrl, label, q) ->
-            val linkType = if (streamUrl.contains(".m3u8", ignoreCase = true)) {
-                ExtractorLinkType.M3U8
-            } else {
-                ExtractorLinkType.VIDEO
-            }
-            callback.invoke(
-                newExtractorLink(
-                    source = this.name,
-                    name = "$name - $label",
-                    url = streamUrl,
-                    type = linkType
-                ) {
-                    this.referer = "$mainUrl/"
-                    this.quality = q
-                    this.headers = mapOf(
-                        "User-Agent" to "tomato-android",
-                        "Referer" to "$mainUrl/"
-                    )
-                }
-            )
-        }
-        return true
-    }
+val sId = season.seasonId ?: continue
+val sNum = season.seasonNumber ?: 1
+val isSeasonDub = season.seasonDubbed == 1
+var epPage = 0
+while (true) {
+val reqPayload = mapper.writeValueAsString(
+mapOf(
+"token" to token,
+"page" to epPage,
+"order" to "ASC"
+)
+).toRequestBody(jsonMediaType)
+val epRaw = executeRequest("$mainUrl/season/$sId/episodes", body = reqPayload)
+val epRes = runCatching {
+mapper.readValue(epRaw, SeasonEpisodesResponseDto::class.java)
+}.getOrNull()
+val list = epRes?.data ?: epRes?.episodes.orEmpty()
+if (list.isEmpty()) break
+list.forEach { ep ->
+val epId = ep.epId ?: return@forEach
+val epNumInt = ep.epNumber?.toInt()
+val epObj = newEpisode("$mainUrl/v2/anime/episode/$epId/stream") {
+this.name = ep.epName?.trim()?.takeIf { it.isNotBlank() }
+?: "Episódio ${epNumInt ?: ""}"
+this.season = sNum
+this.episode = epNumInt
+this.posterUrl = ep.epThumbnail
+}
+if (isSeasonDub || ep.dubbed == true) {
+dubEpisodes.add(epObj)
+} else {
+subEpisodes.add(epObj)
+}
+}
+if (list.size < 25) break
+epPage++
+}
+}
+return newAnimeLoadResponse(title, targetUrl, TvType.Anime) {
+this.posterUrl = poster
+this.plot = details.animeDescription
+this.tags = tags
+if (subEpisodes.isNotEmpty()) addEpisodes(DubStatus.Subbed, subEpisodes)
+if (dubEpisodes.isNotEmpty()) addEpisodes(DubStatus.Dubbed, dubEpisodes)
+}
+}
+override suspend fun loadLinks(
+data: String,
+isCasting: Boolean,
+subtitleCallback: (SubtitleFile) -> Unit,
+callback: (ExtractorLink) -> Unit
+): Boolean {
+val targetUrl = if (data.startsWith("http")) data else "$mainUrl/v2/anime/episode/$data/stream"
+val raw = executeRequest(targetUrl)
+val info = runCatching { mapper.readValue(raw, EpisodeInfoDto::class.java) }.getOrNull()
+?: return false
+val streams = info.streams ?: return false
+val candidates = listOfNotNull(
+streams.fhd?.trim()?.takeIf { it.isNotBlank() }?.let { Triple(it, "1080p", Qualities.P1080.value) },
+streams.mhd?.trim()?.takeIf { it.isNotBlank() }?.let { Triple(it, "720p", Qualities.P720.value) },
+streams.shd?.trim()?.takeIf { it.isNotBlank() }?.let { Triple(it, "480p", Qualities.P480.value) }
+)
+if (candidates.isEmpty()) return false
+candidates.forEach { (streamUrl, label, q) ->
+val linkType = if (streamUrl.contains(".m3u8", ignoreCase = true)) {
+ExtractorLinkType.M3U8
+} else {
+ExtractorLinkType.VIDEO
+}
+callback.invoke(
+newExtractorLink(
+source = this.name,
+name = "$name - $label",
+url = streamUrl,
+type = linkType
+) {
+this.referer = "$mainUrl/"
+this.quality = q
+this.headers = mapOf(
+"User-Agent" to "tomato-android",
+"Referer" to "$mainUrl/"
+)
+}
+)
+}
+return true
+}
 }
