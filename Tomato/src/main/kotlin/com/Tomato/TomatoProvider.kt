@@ -144,8 +144,9 @@ class TomatoProvider(private val appContext: Context) : MainAPI() {
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     data class SeasonEpisodesResponseDto(
-        @JsonProperty("data") val data: List<EpisodeItemDto>? = null,
-        @JsonProperty("episodes") val episodes: List<EpisodeItemDto>? = null
+        @JsonProperty("status") val status: Boolean? = null,
+        @JsonProperty("episodes") val totalEpisodes: Int? = null,
+        @JsonProperty("data") val data: List<EpisodeItemDto>? = null
     )
 
     @JsonIgnoreProperties(ignoreUnknown = true)
@@ -245,7 +246,7 @@ class TomatoProvider(private val appContext: Context) : MainAPI() {
             val isSeasonDub = season.seasonDubbed == 1
             var epPage = 0
 
-            while (true) {
+while (true) {
 val reqPayload = mapper.writeValueAsString(
 mapOf(
 "token" to token,
@@ -257,7 +258,7 @@ val epRaw = executeRequest(mainUrl + "/season/" + sId + "/episodes", body = reqP
 val epRes = runCatching {
 mapper.readValue(epRaw, SeasonEpisodesResponseDto::class.java)
 }.getOrNull()
-val list = epRes?.data ?: epRes?.episodes.orEmpty()
+val list = epRes?.data.orEmpty()
 if (list.isEmpty()) break
 list.forEach { ep ->
 val epId = ep.epId ?: return@forEach
