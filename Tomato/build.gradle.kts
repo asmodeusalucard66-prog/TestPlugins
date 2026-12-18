@@ -1,5 +1,3 @@
-version = 1
-
 import com.lagradost.cloudstream3.gradle.CloudstreamExtension
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
@@ -16,7 +14,7 @@ val localToken: String =
         .get()
 
 android {
-    namespace = "com.Tomato"
+    namespace = "com.tomato.local"
 
     defaultConfig {
         buildConfigField(
@@ -36,9 +34,9 @@ android {
     }
 }
 
-tasks.withType<KotlinCompile> {
-    kotlinOptions {
-        jvmTarget = "1.8"
+tasks.withType<KotlinCompile>().configureEach {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_1_8)
     }
 }
 
