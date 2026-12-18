@@ -16,7 +16,7 @@ val localToken: String =
         .get()
 
 android {
-    namespace = "com.tomato.local"
+    namespace = "com.Tomato"
 
     defaultConfig {
         buildConfigField(
