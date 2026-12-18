@@ -8,8 +8,13 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.module.kotlin.registerKotlinModule
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 
 class TomatoProvider(private val appContext: Context) : MainAPI() {
@@ -58,6 +63,27 @@ class TomatoProvider(private val appContext: Context) : MainAPI() {
         }
 
         chain.proceed(reqBuilder.build())
+    }
+
+    private val httpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .addInterceptor(authInterceptor)
+            .build()
+    }
+
+    private suspend fun executeRequest(
+        url: String,
+        body: RequestBody? = null
+    ): String = withContext(Dispatchers.IO) {
+        val builder = Request.Builder().url(url)
+        if (body != null) {
+            builder.post(body)
+        } else {
+            builder.get()
+        }
+        httpClient.newCall(builder.build()).execute().use { resp ->
+            resp.body?.string().orEmpty()
+        }
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
@@ -152,10 +178,7 @@ class TomatoProvider(private val appContext: Context) : MainAPI() {
     }
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse? {
-        val raw = app.get(
-            "$mainUrl/v2/animes/feed",
-            interceptors = listOf(authInterceptor)
-        ).text
+        val raw = executeRequest("$mainUrl/v2/animes/feed")
 
         val sections: List<FeedSectionDto> = runCatching {
             mapper.readValue(
@@ -185,11 +208,7 @@ class TomatoProvider(private val appContext: Context) : MainAPI() {
         )
         val body = mapper.writeValueAsString(bodyMap).toRequestBody(jsonMediaType)
 
-        val raw = app.post(
-            "$edgeUrl/v2/content/search",
-            requestBody = body,
-            interceptors = listOf(authInterceptor)
-        ).text
+        val raw = executeRequest("$edgeUrl/v2/content/search", body = body)
 
         val parsed = runCatching { mapper.readValue(raw, SearchResponseDto::class.java) }.getOrNull()
             ?: return emptyList()
@@ -199,10 +218,7 @@ class TomatoProvider(private val appContext: Context) : MainAPI() {
 
     override suspend fun load(url: String): LoadResponse? {
         val targetUrl = if (url.startsWith("http")) url else "$mainUrl/v2/anime/$url"
-        val raw = app.get(
-            targetUrl,
-            interceptors = listOf(authInterceptor)
-        ).text
+        val raw = executeRequest(targetUrl)
 
         val container = runCatching { mapper.readValue(raw, AnimeDetailsContainerDto::class.java) }.getOrNull()
             ?: return null
@@ -235,11 +251,7 @@ class TomatoProvider(private val appContext: Context) : MainAPI() {
                     )
                 ).toRequestBody(jsonMediaType)
 
-                val epRaw = app.post(
-                    "$mainUrl/season/$sId/episodes",
-                    requestBody = reqPayload,
-                    interceptors = listOf(authInterceptor)
-                ).text
+                val epRaw = executeRequest("$mainUrl/season/$sId/episodes", body = reqPayload)
 
                 val epRes = runCatching {
                     mapper.readValue(epRaw, SeasonEpisodesResponseDto::class.java)
@@ -286,10 +298,7 @@ class TomatoProvider(private val appContext: Context) : MainAPI() {
         callback: (ExtractorLink) -> Unit
     ): Boolean {
         val targetUrl = if (data.startsWith("http")) data else "$mainUrl/v2/anime/episode/$data/stream"
-        val raw = app.get(
-            targetUrl,
-            interceptors = listOf(authInterceptor)
-        ).text
+        val raw = executeRequest(targetUrl)
 
         val info = runCatching { mapper.readValue(raw, EpisodeInfoDto::class.java) }.getOrNull()
             ?: return false
